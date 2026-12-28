@@ -30,7 +30,6 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
   final _hostCtrl = TextEditingController();
   final _portCtrl = TextEditingController(text: '8765');
   final _tokenCtrl = TextEditingController();
-  bool _scanningQr = false;
   String? _statusMsg;
 
   @override
@@ -53,13 +52,24 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
     setState(() => _statusMsg = msg);
   }
 
+  Future<void> _openQrScanner() async {
+    final scanned = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => _QrScannerScreen(palette: widget.palette),
+      ),
+    );
+    if (scanned != null && scanned.isNotEmpty) {
+      await _handleQrCode(scanned);
+    }
+  }
+
   Future<void> _handleQrCode(String raw) async {
     final parsed = DeckHostProfile.parseQr(raw);
     if (parsed == null) {
       _setStatus('Invalid eNY Deck QR code');
       return;
     }
-    setState(() => _scanningQr = false);
     await widget.conn.saveAndConnectHost(parsed);
     _setStatus('Paired with ${parsed.name} (${parsed.host})');
   }
@@ -166,55 +176,30 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
                 // QR Scanner + USB Direct Row
                 GlassCard(
                   palette: p,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
                     children: [
+                      ElevatedButton.icon(
+                        onPressed: _openQrScanner,
+                        icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+                        label: const Text('Scan eNY Deck QR'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: Colors.black,
+                        ),
+                      ),
+                      const Spacer(),
                       Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          ElevatedButton.icon(
-                            onPressed: () => setState(() => _scanningQr = !_scanningQr),
-                            icon: Icon(_scanningQr ? Icons.close_rounded : Icons.qr_code_scanner_rounded, size: 16),
-                            label: Text(_scanningQr ? 'Close Camera' : 'Scan eNY Deck QR'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: p.accent,
-                              foregroundColor: Colors.black,
-                            ),
-                          ),
-                          const Spacer(),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text('USB Direct', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
-                              const SizedBox(width: 6),
-                              Switch(
-                                value: c.usbDirect,
-                                activeThumbColor: p.accent,
-                                onChanged: (v) => c.setUsbDirect(v),
-                              ),
-                            ],
+                          Text('USB Direct', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                          const SizedBox(width: 6),
+                          Switch(
+                            value: c.usbDirect,
+                            activeThumbColor: p.accent,
+                            onChanged: (v) => c.setUsbDirect(v),
                           ),
                         ],
                       ),
-                      if (_scanningQr) ...[
-                        const SizedBox(height: 12),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: SizedBox(
-                            height: 210,
-                            child: MobileScanner(
-                              onDetect: (capture) {
-                                for (final b in capture.barcodes) {
-                                  final v = b.rawValue;
-                                  if (v != null && v.isNotEmpty) {
-                                    _handleQrCode(v);
-                                    break;
-                                  }
-                                }
-                              },
-                            ),
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -380,6 +365,126 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
           ),
         );
       },
+    );
+  }
+}
+
+class _QrScannerScreen extends StatefulWidget {
+  final DeckPalette palette;
+  const _QrScannerScreen({required this.palette});
+
+  @override
+  State<_QrScannerScreen> createState() => _QrScannerScreenState();
+}
+
+class _QrScannerScreenState extends State<_QrScannerScreen> {
+  late final MobileScannerController _controller;
+  bool _handled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = MobileScannerController(
+      detectionSpeed: DetectionSpeed.normal,
+      facing: CameraFacing.back,
+      formats: const [BarcodeFormat.qrCode],
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onDetect(BarcodeCapture capture) {
+    if (_handled) return;
+    for (final b in capture.barcodes) {
+      final raw = b.rawValue;
+      if (raw != null && raw.isNotEmpty) {
+        _handled = true;
+        Navigator.of(context).pop(raw);
+        return;
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: const Text('Scan eNY Deck QR', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        actions: [
+          IconButton(
+            tooltip: 'Switch Camera',
+            icon: const Icon(Icons.cameraswitch_rounded),
+            onPressed: () => _controller.switchCamera(),
+          ),
+          IconButton(
+            tooltip: 'Toggle Flash',
+            icon: const Icon(Icons.flash_on_rounded),
+            onPressed: () => _controller.toggleTorch(),
+          ),
+        ],
+      ),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          MobileScanner(
+            controller: _controller,
+            fit: BoxFit.cover,
+            onDetect: _onDetect,
+            errorBuilder: (context, error, child) {
+              final details = error.errorDetails?.message ?? error.errorCode.name;
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.videocam_off_rounded, color: p.danger, size: 42),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Camera unavailable ($details)',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Allow Camera permission in Android Settings, or use LAN Auto-Discovery / Manual Pairing.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton.icon(
+                        onPressed: () => _controller.start(),
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('Retry Camera'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          IgnorePointer(
+            child: Center(
+              child: Container(
+                width: 240,
+                height: 240,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: p.accent, width: 2.5),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
