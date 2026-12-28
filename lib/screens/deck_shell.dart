@@ -28,11 +28,29 @@ class _DeckShellState extends State<DeckShell> {
   void initState() {
     super.initState();
     widget.conn.onDevicePinged = _showPingBanner;
+    widget.conn.addListener(_syncWakelock);
+    _syncWakelock();
+  }
+
+  @override
+  void dispose() {
+    widget.conn.removeListener(_syncWakelock);
+    super.dispose();
+  }
+
+  Future<void> _syncWakelock() async {
+    try {
+      if (widget.conn.fullscreenMode || widget.conn.keepScreenAwake) {
+        await WakelockPlus.enable();
+      } else {
+        await WakelockPlus.disable();
+      }
+    } catch (_) {}
   }
 
   void _showPingBanner() {
     if (!mounted) return;
-    HapticFeedback.heavyImpact();
+    widget.conn.triggerHaptic(heavy: true);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Find My Device Ping received from laptop'),
@@ -46,15 +64,10 @@ class _DeckShellState extends State<DeckShell> {
     widget.conn.setFullscreen(next);
     if (next) {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      try {
-        await WakelockPlus.enable();
-      } catch (_) {}
     } else {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      try {
-        await WakelockPlus.disable();
-      } catch (_) {}
     }
+    await _syncWakelock();
   }
 
   void _cycleTheme() {

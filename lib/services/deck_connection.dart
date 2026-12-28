@@ -22,6 +22,7 @@ class DeckConnectionService extends ChangeNotifier {
   static const _kUsbDirectKey = 'eny_deck_usb_direct_v1';
   static const _kDeviceIdKey = 'eny_deck_device_id_v1';
   static const _kMacrosKey = 'eny_deck_macros_v1';
+  static const _kPrefsKey = 'eny_deck_app_prefs_v1';
   static const _widgetChannel = MethodChannel('com.eny.eny_deck/widget');
 
   final Battery _battery = Battery();
@@ -32,6 +33,17 @@ class DeckConnectionService extends ChangeNotifier {
   bool usbDirect = false;
   bool compactMiniMode = false;
   bool fullscreenMode = false;
+
+  // App & Homepage Settings (Part 1 Parity)
+  String customDeviceName = '';
+  bool keepScreenAwake = false;
+  bool hapticsEnabled = true;
+  bool autoReconnect = true;
+  bool showTelemetryCard = true;
+  bool showSlidersCard = true;
+  bool showControlsCard = true;
+  bool showMediaCard = true;
+  bool showCompanionCard = true;
 
   DeckConnState connState = DeckConnState.disconnected;
   int? latencyMs;
@@ -78,10 +90,20 @@ class DeckConnectionService extends ChangeNotifier {
   }
 
   String get _deviceDisplayName {
+    if (customDeviceName.trim().isNotEmpty) return customDeviceName.trim();
     if (kIsWeb) return 'eNY Deck Web';
     if (Platform.isAndroid) return 'Galaxy Tab (eNY Deck)';
     if (Platform.isIOS) return 'iPhone (eNY Deck)';
     return 'eNY Deck';
+  }
+
+  void triggerHaptic({bool heavy = false}) {
+    if (!hapticsEnabled) return;
+    if (heavy) {
+      HapticFeedback.heavyImpact();
+    } else {
+      HapticFeedback.lightImpact();
+    }
   }
 
   Future<void> init() async {
@@ -91,6 +113,22 @@ class DeckConnectionService extends ChangeNotifier {
     _deviceId = prefs.getString(_kDeviceIdKey) ??
         'deck-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
     await prefs.setString(_kDeviceIdKey, _deviceId);
+
+    final rawAppPrefs = prefs.getString(_kPrefsKey);
+    if (rawAppPrefs != null && rawAppPrefs.isNotEmpty) {
+      try {
+        final m = jsonDecode(rawAppPrefs) as Map<String, dynamic>;
+        customDeviceName = (m['device_name'] ?? '').toString();
+        keepScreenAwake = m['keep_screen_awake'] == true;
+        hapticsEnabled = m['haptics_enabled'] != false;
+        autoReconnect = m['auto_reconnect'] != false;
+        showTelemetryCard = m['show_telemetry'] != false;
+        showSlidersCard = m['show_sliders'] != false;
+        showControlsCard = m['show_controls'] != false;
+        showMediaCard = m['show_media'] != false;
+        showCompanionCard = m['show_companion'] != false;
+      } catch (_) {}
+    }
 
     final rawHosts = prefs.getString(_kHostsKey);
     if (rawHosts != null && rawHosts.isNotEmpty) {
@@ -116,6 +154,18 @@ class DeckConnectionService extends ChangeNotifier {
     }
   }
 
+  Map<String, dynamic> _appPrefsJson() => {
+        'device_name': customDeviceName,
+        'keep_screen_awake': keepScreenAwake,
+        'haptics_enabled': hapticsEnabled,
+        'auto_reconnect': autoReconnect,
+        'show_telemetry': showTelemetryCard,
+        'show_sliders': showSlidersCard,
+        'show_controls': showControlsCard,
+        'show_media': showMediaCard,
+        'show_companion': showCompanionCard,
+      };
+
   Future<void> _persist() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kHostsKey, jsonEncode(hosts.map((h) => h.toJson()).toList()));
@@ -124,6 +174,34 @@ class DeckConnectionService extends ChangeNotifier {
     }
     await prefs.setString(_kThemeKey, themeId.key);
     await prefs.setBool(_kUsbDirectKey, usbDirect);
+    await prefs.setString(_kPrefsKey, jsonEncode(_appPrefsJson()));
+  }
+
+  Future<void> updateAppPrefs({
+    String? deviceName,
+    bool? keepAwake,
+    bool? haptics,
+    bool? reconnect,
+    bool? telemetry,
+    bool? sliders,
+    bool? controls,
+    bool? media,
+    bool? companion,
+  }) async {
+    if (deviceName != null) customDeviceName = deviceName.trim();
+    if (keepAwake != null) keepScreenAwake = keepAwake;
+    if (haptics != null) hapticsEnabled = haptics;
+    if (reconnect != null) autoReconnect = reconnect;
+    if (telemetry != null) showTelemetryCard = telemetry;
+    if (sliders != null) showSlidersCard = sliders;
+    if (controls != null) showControlsCard = controls;
+    if (media != null) showMediaCard = media;
+    if (companion != null) showCompanionCard = companion;
+    notifyListeners();
+    await _persist();
+    if (deviceName != null && connState == DeckConnState.connected) {
+      _sendBatteryTelemetry();
+    }
   }
 
   Future<void> setTheme(DeckThemeId next) async {
@@ -174,7 +252,7 @@ class DeckConnectionService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void connect(DeckHostProfile profile) {
+  Future<void> connect(DeckHostProfile profile) async {
     _manualDisconnect = false;
     activeHostId = profile.id;
     _cleanupSocket();
@@ -191,22 +269,35 @@ class DeckConnectionService extends ChangeNotifier {
     try {
       final ch = WebSocketChannel.connect(Uri.parse(url));
       _channel = ch;
+      await ch.ready.timeout(const Duration(seconds: 5));
+      if (_channel != ch || _manualDisconnect) {
+        try {
+          ch.sink.close();
+        } catch (_) {}
+        return;
+      }
       _sub = ch.stream.listen(
         _handleMessage,
         onError: (err) {
-          lastError = err.toString();
+          lastError = 'Connection error: $err';
           _handleDrop();
         },
-        onDone: _handleDrop,
+        onDone: () {
+          if (connState == DeckConnState.connected && !_manualDisconnect) {
+            lastError ??= 'Disconnected from ${profile.name}';
+          }
+          _handleDrop();
+        },
         cancelOnError: true,
       );
       connState = DeckConnState.connected;
+      lastError = null;
       notifyListeners();
       _startTimers();
       _sendBatteryTelemetry();
       _consumePendingWidgetAction();
     } catch (e) {
-      lastError = e.toString();
+      lastError = 'Could not connect to ${profile.host}:${profile.port} — check Wi-Fi, IP, or pair token';
       _handleDrop();
     }
   }
@@ -238,10 +329,10 @@ class DeckConnectionService extends ChangeNotifier {
       latencyMs = null;
       notifyListeners();
     }
-    if (!_manualDisconnect && activeHost != null) {
+    if (!_manualDisconnect && autoReconnect && activeHost != null) {
       _reconnectTimer?.cancel();
       _reconnectTimer = Timer(const Duration(seconds: 3), () {
-        if (!_manualDisconnect && activeHost != null && connState == DeckConnState.disconnected) {
+        if (!_manualDisconnect && autoReconnect && activeHost != null && connState == DeckConnState.disconnected) {
           connect(activeHost!);
         }
       });
@@ -706,15 +797,17 @@ class DeckConnectionService extends ChangeNotifier {
     }
   }
 
-  /// Export saved hosts, theme, and connection settings as portable JSON (E5).
+  /// Export saved hosts, theme, app preferences, and macros as portable JSON (E5).
   String exportProfileJson() {
     return const JsonEncoder.withIndent('  ').convert({
       'app': 'eny-deck',
-      'version': 1,
+      'version': 2,
       'theme': themeId.key,
       'usb_direct': usbDirect,
       'active_host_id': activeHostId,
+      'prefs': _appPrefsJson(),
       'hosts': hosts.map((h) => h.toJson()).toList(),
+      'macros': macros.toJson(),
     });
   }
 
@@ -729,11 +822,28 @@ class DeckConnectionService extends ChangeNotifier {
       if (obj['usb_direct'] is bool) {
         usbDirect = obj['usb_direct'] as bool;
       }
+      if (obj['prefs'] is Map) {
+        final m = Map<String, dynamic>.from(obj['prefs'] as Map);
+        customDeviceName = (m['device_name'] ?? customDeviceName).toString();
+        if (m['keep_screen_awake'] is bool) keepScreenAwake = m['keep_screen_awake'] as bool;
+        if (m['haptics_enabled'] is bool) hapticsEnabled = m['haptics_enabled'] as bool;
+        if (m['auto_reconnect'] is bool) autoReconnect = m['auto_reconnect'] as bool;
+        if (m['show_telemetry'] is bool) showTelemetryCard = m['show_telemetry'] as bool;
+        if (m['show_sliders'] is bool) showSlidersCard = m['show_sliders'] as bool;
+        if (m['show_controls'] is bool) showControlsCard = m['show_controls'] as bool;
+        if (m['show_media'] is bool) showMediaCard = m['show_media'] as bool;
+        if (m['show_companion'] is bool) showCompanionCard = m['show_companion'] as bool;
+      }
       if (obj['hosts'] is List) {
         hosts = (obj['hosts'] as List)
             .whereType<Map>()
             .map((e) => DeckHostProfile.fromJson(Map<String, dynamic>.from(e)))
             .toList();
+      }
+      if (obj['macros'] is Map) {
+        macros = MacroWorkspace.fromJson(Map<String, dynamic>.from(obj['macros'] as Map));
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kMacrosKey, jsonEncode(macros.toJson()));
       }
       activeHostId = obj['active_host_id']?.toString();
       await _persist();

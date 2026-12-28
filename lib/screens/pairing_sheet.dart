@@ -30,11 +30,14 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
   final _hostCtrl = TextEditingController();
   final _portCtrl = TextEditingController(text: '8765');
   final _tokenCtrl = TextEditingController();
+  final _macCtrl = TextEditingController();
+  late final TextEditingController _deviceNameCtrl;
   String? _statusMsg;
 
   @override
   void initState() {
     super.initState();
+    _deviceNameCtrl = TextEditingController(text: widget.conn.customDeviceName);
     widget.conn.scanLanHosts();
   }
 
@@ -44,6 +47,8 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
     _hostCtrl.dispose();
     _portCtrl.dispose();
     _tokenCtrl.dispose();
+    _macCtrl.dispose();
+    _deviceNameCtrl.dispose();
     super.dispose();
   }
 
@@ -56,7 +61,7 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
     final scanned = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) => _QrScannerScreen(palette: widget.palette),
+        builder: (_) => _QrScannerScreen(palette: DeckPalette.of(widget.conn.themeId)),
       ),
     );
     if (scanned != null && scanned.isNotEmpty) {
@@ -87,6 +92,7 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
       host: host,
       port: port,
       token: _tokenCtrl.text.trim(),
+      macAddress: _macCtrl.text.trim(),
     );
     await widget.conn.saveAndConnectHost(profile);
     _setStatus('Connecting to ${profile.name}...');
@@ -128,12 +134,12 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final p = widget.palette;
     final c = widget.conn;
 
     return AnimatedBuilder(
       animation: c,
       builder: (context, _) {
+        final p = DeckPalette.of(c.themeId);
         return Container(
           constraints: const BoxConstraints(maxHeight: 680),
           decoration: BoxDecoration(
@@ -148,9 +154,9 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
               children: [
                 Row(
                   children: [
-                    Icon(Icons.hub_rounded, color: p.accent, size: 20),
+                    Icon(Icons.tune_rounded, color: p.accent, size: 20),
                     const SizedBox(width: 8),
-                    Text('Hosts, Pairing & Themes', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                    Text('Settings, Hosts & Pairing', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.textPrimary)),
                     const Spacer(),
                     IconButton(
                       onPressed: () => Navigator.of(context).pop(),
@@ -158,6 +164,19 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
                     ),
                   ],
                 ),
+                if (c.lastError != null && c.lastError!.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: p.danger.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: p.danger.withValues(alpha: 0.55)),
+                    ),
+                    child: Text(c.lastError!, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                  ),
+                ],
                 if (_statusMsg != null) ...[
                   const SizedBox(height: 8),
                   Container(
@@ -232,6 +251,7 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
                           _nameCtrl.text = d.name;
                           _hostCtrl.text = d.host;
                           _portCtrl.text = '${d.port}';
+                          _macCtrl.text = d.macAddress;
                           _setStatus('Selected ${d.name} — enter token or scan QR to pair');
                         },
                       );
@@ -307,12 +327,115 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
                       Row(
                         children: [
                           Expanded(child: TextField(controller: _tokenCtrl, decoration: const InputDecoration(labelText: 'Pair Token', isDense: true))),
+                          const SizedBox(width: 8),
+                          Expanded(child: TextField(controller: _macCtrl, decoration: const InputDecoration(labelText: 'WoL MAC (optional)', isDense: true))),
                           const SizedBox(width: 10),
                           FilledButton(onPressed: _saveManual, child: const Text('Save & Connect')),
                         ],
                       ),
                     ],
                   ),
+                ),
+
+                const SizedBox(height: 14),
+
+                // App & Behavior Settings (Part 1 Parity)
+                GlassCard(
+                  palette: p,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('App & Behavior Settings', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _deviceNameCtrl,
+                              decoration: const InputDecoration(labelText: 'This Device Name (shown in eNY island)', isDense: true),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            onPressed: () async {
+                              await c.updateAppPrefs(deviceName: _deviceNameCtrl.text);
+                              _setStatus('Device name saved');
+                            },
+                            child: const Text('Save'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text('Keep Screen Awake', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                        subtitle: Text('Prevent display sleep while docked on desk', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                        value: c.keepScreenAwake,
+                        activeThumbColor: p.accent,
+                        onChanged: (v) => c.updateAppPrefs(keepAwake: v),
+                      ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text('Haptic Feedback', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                        value: c.hapticsEnabled,
+                        activeThumbColor: p.accent,
+                        onChanged: (v) => c.updateAppPrefs(haptics: v),
+                      ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text('Auto-Reconnect', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                        subtitle: Text('Retry connection automatically if Wi-Fi drops', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                        value: c.autoReconnect,
+                        activeThumbColor: p.accent,
+                        onChanged: (v) => c.updateAppPrefs(reconnect: v),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 14),
+
+                // Home Deck Card Visibility Settings (Homepage <-> Settings Parity)
+                Text('Home Deck Sections', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilterChip(
+                      label: const Text('Telemetry'),
+                      selected: c.showTelemetryCard,
+                      selectedColor: p.accentSoft,
+                      onSelected: (v) => c.updateAppPrefs(telemetry: v),
+                    ),
+                    FilterChip(
+                      label: const Text('Hardware Sliders'),
+                      selected: c.showSlidersCard,
+                      selectedColor: p.accentSoft,
+                      onSelected: (v) => c.updateAppPrefs(sliders: v),
+                    ),
+                    FilterChip(
+                      label: const Text('Desktop Controls'),
+                      selected: c.showControlsCard,
+                      selectedColor: p.accentSoft,
+                      onSelected: (v) => c.updateAppPrefs(controls: v),
+                    ),
+                    FilterChip(
+                      label: const Text('Media & Ambience'),
+                      selected: c.showMediaCard,
+                      selectedColor: p.accentSoft,
+                      onSelected: (v) => c.updateAppPrefs(media: v),
+                    ),
+                    FilterChip(
+                      label: const Text('Desk Companion'),
+                      selected: c.showCompanionCard,
+                      selectedColor: p.accentSoft,
+                      onSelected: (v) => c.updateAppPrefs(companion: v),
+                    ),
+                  ],
                 ),
 
                 const SizedBox(height: 14),

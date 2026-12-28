@@ -215,9 +215,9 @@ class MacWindowTopBar extends StatelessWidget {
             icon: Icon(Icons.contrast_rounded, size: 18, color: palette.textPrimary),
           ),
           IconButton(
-            tooltip: 'Hosts, QR Pairing & Profiles',
+            tooltip: 'Settings, Hosts & QR Pairing',
             onPressed: onOpenPairing,
-            icon: Icon(Icons.qr_code_scanner_rounded, size: 18, color: palette.accent),
+            icon: Icon(Icons.tune_rounded, size: 18, color: palette.accent),
           ),
         ],
       ),

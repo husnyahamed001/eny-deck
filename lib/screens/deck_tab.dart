@@ -293,48 +293,53 @@ class _DeckTabViewState extends State<DeckTabView> {
 
     final companionCard = DeskCompanionCard(conn: c, palette: p);
 
+    final leftCards = <Widget>[
+      if (c.showTelemetryCard) telemetryCard,
+      if (c.showSlidersCard) slidersCard,
+      if (c.showControlsCard) togglesCard,
+    ];
+    final rightCards = <Widget>[
+      if (c.showMediaCard) mediaCard,
+      if (c.showCompanionCard) companionCard,
+    ];
+    final allCards = <Widget>[
+      if (c.showTelemetryCard) telemetryCard,
+      if (c.showSlidersCard) slidersCard,
+      if (c.showMediaCard) mediaCard,
+      if (c.showControlsCard) togglesCard,
+      if (c.showCompanionCard) companionCard,
+    ];
+
+    List<Widget> spaced(List<Widget> items) {
+      final out = <Widget>[];
+      for (var i = 0; i < items.length; i++) {
+        if (i > 0) out.add(const SizedBox(height: 12));
+        out.add(items[i]);
+      }
+      return out;
+    }
+
+    if (allCards.isEmpty) {
+      return Center(
+        child: Text(
+          'All Home Deck cards are hidden. Enable them in Settings.',
+          style: TextStyle(fontSize: 13, color: p.textMuted),
+        ),
+      );
+    }
+
     return SingleChildScrollView(
       padding: EdgeInsets.all(widget.isCompact ? 10 : 16),
-      child: widget.isWide
+      child: widget.isWide && leftCards.isNotEmpty && rightCards.isNotEmpty
           ? Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    children: [
-                      telemetryCard,
-                      const SizedBox(height: 12),
-                      slidersCard,
-                      const SizedBox(height: 12),
-                      togglesCard,
-                    ],
-                  ),
-                ),
+                Expanded(child: Column(children: spaced(leftCards))),
                 const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    children: [
-                      mediaCard,
-                      const SizedBox(height: 12),
-                      companionCard,
-                    ],
-                  ),
-                ),
+                Expanded(child: Column(children: spaced(rightCards))),
               ],
             )
-          : Column(
-              children: [
-                telemetryCard,
-                const SizedBox(height: 12),
-                slidersCard,
-                const SizedBox(height: 12),
-                mediaCard,
-                const SizedBox(height: 12),
-                togglesCard,
-                const SizedBox(height: 12),
-                companionCard,
-              ],
-            ),
+          : Column(children: spaced(allCards)),
     );
   }
 
