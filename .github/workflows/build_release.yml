@@ -2,6 +2,16 @@ name: Build eNY Deck (Android APK & iOS IPA)
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Build target'
+        required: true
+        default: 'ios'
+        type: choice
+        options:
+          - ios
+          - android
+          - both
   push:
     branches: [ main ]
 
@@ -12,6 +22,7 @@ concurrency:
 jobs:
   build-android:
     name: Build Android Tablet APK
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'android' || inputs.target == 'both')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +69,8 @@ jobs:
 
   build-ios:
     name: Build iOS Unsigned IPA (Sideload)
-    runs-on: macos-latest
+    if: github.event_name == 'push' || inputs.target == 'ios' || inputs.target == 'both'
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
