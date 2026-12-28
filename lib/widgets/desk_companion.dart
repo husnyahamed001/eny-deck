@@ -48,12 +48,14 @@ class _DeskCompanionCardState extends State<DeskCompanionCard> {
     _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       bool dirty = false;
+      String? completedMsg;
       if (_focusRunning && _focusRemainingSec > 0) {
         _focusRemainingSec--;
         dirty = true;
         if (_focusRemainingSec == 0) {
           _focusRunning = false;
-          HapticFeedback.heavyImpact();
+          widget.conn.triggerHaptic(heavy: true);
+          completedMsg = 'Focus session complete! Time for a short break.';
         }
       }
       if (_eyeRunning && _eyeRemainingSec > 0) {
@@ -61,10 +63,16 @@ class _DeskCompanionCardState extends State<DeskCompanionCard> {
         dirty = true;
         if (_eyeRemainingSec == 0) {
           _eyeRunning = false;
-          HapticFeedback.heavyImpact();
+          widget.conn.triggerHaptic(heavy: true);
+          completedMsg = '20-20-20 Eye Break: look 20 ft away for 20 seconds.';
         }
       }
       if (dirty) setState(() {});
+      if (completedMsg != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(completedMsg), duration: const Duration(seconds: 5)),
+        );
+      }
     });
   }
 
@@ -86,7 +94,7 @@ class _DeskCompanionCardState extends State<DeskCompanionCard> {
   Future<void> _openTeleprompter() async {
     final updated = await Navigator.of(context).push<String>(
       MaterialPageRoute(
-        builder: (_) => TeleprompterScreen(palette: widget.palette, initialScript: _script),
+        builder: (_) => TeleprompterScreen(palette: widget.palette, initialScript: _script, conn: widget.conn),
       ),
     );
     if (updated != null && mounted) {
@@ -122,6 +130,14 @@ class _DeskCompanionCardState extends State<DeskCompanionCard> {
               const SizedBox(width: 6),
               Text('DESK COMPANION', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: p.textMuted)),
               const Spacer(),
+              _miniPreset(p, '15m', _focusTotalSec == 15 * 60, () {
+                setState(() {
+                  _focusTotalSec = 15 * 60;
+                  _focusRemainingSec = _focusTotalSec;
+                  _focusRunning = false;
+                });
+              }),
+              const SizedBox(width: 5),
               _miniPreset(p, '25m', _focusTotalSec == 25 * 60, () {
                 setState(() {
                   _focusTotalSec = 25 * 60;
@@ -145,7 +161,7 @@ class _DeskCompanionCardState extends State<DeskCompanionCard> {
             children: [
               GestureDetector(
                 onTap: () {
-                  HapticFeedback.lightImpact();
+                  widget.conn.triggerHaptic();
                   setState(() => _focusRunning = !_focusRunning);
                 },
                 onLongPress: () => setState(() {
@@ -164,7 +180,7 @@ class _DeskCompanionCardState extends State<DeskCompanionCard> {
               ),
               GestureDetector(
                 onTap: () {
-                  HapticFeedback.lightImpact();
+                  widget.conn.triggerHaptic();
                   setState(() => _eyeRunning = !_eyeRunning);
                 },
                 onLongPress: () => setState(() {
@@ -199,7 +215,7 @@ class _DeskCompanionCardState extends State<DeskCompanionCard> {
                 const Spacer(),
                 TextButton(
                   onPressed: () {
-                    HapticFeedback.lightImpact();
+                    widget.conn.triggerHaptic();
                     _saveHydration(_cups + 1);
                   },
                   child: const Text('+1 Cup'),

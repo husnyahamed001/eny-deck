@@ -150,6 +150,8 @@ class DeckSnapshot {
   final String activeWindowProcess;
   final bool awakeActive;
   final bool desktopIconsVisible;
+  final bool micMuted;
+  final String? ambiencePreset;
   final List<Map<String, dynamic>> actions;
   final List<Map<String, dynamic>> liveActivities;
 
@@ -168,6 +170,8 @@ class DeckSnapshot {
     this.activeWindowProcess = '',
     this.awakeActive = false,
     this.desktopIconsVisible = true,
+    this.micMuted = false,
+    this.ambiencePreset,
     this.actions = const [],
     this.liveActivities = const [],
   });
@@ -184,6 +188,7 @@ class DeckSnapshot {
     int toInt(dynamic v, [int fb = 0]) => (v is num) ? v.round() : int.tryParse('$v') ?? fb;
 
     final bat = pulse['battery'] is Map ? Map<String, dynamic>.from(pulse['battery'] as Map) : <String, dynamic>{};
+    final amb = j['ambience']?.toString().trim();
     return DeckSnapshot(
       cpuPct: toDouble(pulse['cpu_percent'] ?? pulse['cpu']),
       ramPct: toDouble(pulse['ram_percent'] ?? pulse['ram']),
@@ -199,6 +204,8 @@ class DeckSnapshot {
       activeWindowProcess: (aw['process'] ?? '').toString(),
       awakeActive: tog['awake'] == true,
       desktopIconsVisible: tog['desktop_icons'] != false,
+      micMuted: tog['mic_muted'] == true,
+      ambiencePreset: (amb != null && amb.isNotEmpty && amb != 'off') ? amb : null,
       actions: (j['actions'] is List)
           ? (j['actions'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
           : const [],

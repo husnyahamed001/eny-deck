@@ -3,17 +3,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
 
 /// Smooth scrolling Teleprompter with Horizontal Flip-Mirror Mode (D4).
 class TeleprompterScreen extends StatefulWidget {
   final DeckPalette palette;
   final String initialScript;
+  final DeckConnectionService? conn;
 
   const TeleprompterScreen({
     super.key,
     required this.palette,
     required this.initialScript,
+    this.conn,
   });
 
   @override
@@ -44,14 +47,21 @@ class _TeleprompterScreenState extends State<TeleprompterScreen> {
     _scrollTimer?.cancel();
     _scrollCtrl.dispose();
     _scriptCtrl.dispose();
-    try {
-      WakelockPlus.disable();
-    } catch (_) {}
+    final keepAwake = widget.conn?.keepScreenAwake == true || widget.conn?.fullscreenMode == true;
+    if (!keepAwake) {
+      try {
+        WakelockPlus.disable();
+      } catch (_) {}
+    }
     super.dispose();
   }
 
   void _togglePlay() {
-    HapticFeedback.lightImpact();
+    if (widget.conn != null) {
+      widget.conn!.triggerHaptic();
+    } else {
+      HapticFeedback.lightImpact();
+    }
     setState(() => _playing = !_playing);
     _scrollTimer?.cancel();
     if (_playing) {

@@ -383,6 +383,7 @@ class DeckConnectionService extends ChangeNotifier {
       } else if (evt == 'snapshot') {
         final prevTitle = snapshot.mediaTitle;
         snapshot = DeckSnapshot.fromJson(msg);
+        activeAmbience = snapshot.ambiencePreset;
         notifyListeners();
         _syncAndroidWidget();
         if (snapshot.mediaTitle.isNotEmpty && snapshot.mediaTitle != prevTitle) {
@@ -430,6 +431,7 @@ class DeckConnectionService extends ChangeNotifier {
       final req = method == 'POST' ? await client.postUrl(uri) : await client.getUrl(uri);
       if (host.token.isNotEmpty) {
         req.headers.set('X-Deck-Token', host.token);
+        req.headers.set('X-ENY-Pair-Token', host.token);
       }
       if (body != null) {
         req.headers.contentType = ContentType.json;
@@ -576,6 +578,7 @@ class DeckConnectionService extends ChangeNotifier {
       final req = await client.getUrl(uri);
       if (host.token.isNotEmpty) {
         req.headers.set('X-Deck-Token', host.token);
+        req.headers.set('X-ENY-Pair-Token', host.token);
       }
       final resp = await req.close().timeout(const Duration(seconds: 3));
       if (resp.statusCode == 200) {

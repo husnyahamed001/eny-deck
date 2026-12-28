@@ -47,6 +47,8 @@ class _StandByClockScreenState extends State<StandByClockScreen> {
     _clockTimer.cancel();
     if (!widget.conn.fullscreenMode) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    if (!widget.conn.fullscreenMode && !widget.conn.keepScreenAwake) {
       try {
         WakelockPlus.disable();
       } catch (_) {}

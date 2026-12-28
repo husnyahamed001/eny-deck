@@ -147,7 +147,7 @@ class _DeckTabViewState extends State<DeckTabView> {
               _toggleTile(p, Icons.lock_outline_rounded, 'Lock', false, () => c.powerAction('lock')),
               _toggleTile(p, Icons.bedtime_outlined, 'Sleep', false, () => c.powerAction('sleep')),
               _toggleTile(p, Icons.coffee_outlined, 'Awake', snap.awakeActive, () => c.toggleDesktop('awake')),
-              _toggleTile(p, Icons.mic_off_outlined, 'Mic Mute', false, () => c.toggleDesktop('mic_mute')),
+              _toggleTile(p, Icons.mic_off_outlined, 'Mic Mute', snap.micMuted, () => c.toggleDesktop('mic_mute')),
               _toggleTile(p, Icons.desktop_windows_outlined, 'Clean Desk', !snap.desktopIconsVisible, () => c.toggleDesktop('desktop_icons')),
               _toggleTile(p, Icons.notifications_active_outlined, 'Ping PC', false, c.pingLaptop),
             ],
@@ -384,7 +384,7 @@ class _DeckTabViewState extends State<DeckTabView> {
   Widget _toggleTile(DeckPalette p, IconData icon, String label, bool active, VoidCallback onTap) {
     return InkWell(
       onTap: () {
-        HapticFeedback.lightImpact();
+        widget.conn.triggerHaptic();
         onTap();
       },
       borderRadius: BorderRadius.circular(12),
