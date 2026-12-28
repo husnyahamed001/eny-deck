@@ -1,0 +1,754 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:battery_plus/battery_plus.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import '../models/deck_models.dart';
+import '../models/macro_models.dart';
+import '../theme/deck_themes.dart';
+
+enum DeckConnState { disconnected, connecting, connected }
+
+class DeckConnectionService extends ChangeNotifier {
+  static const _kHostsKey = 'eny_deck_hosts_v1';
+  static const _kActiveHostKey = 'eny_deck_active_host_v1';
+  static const _kThemeKey = 'eny_deck_theme_v1';
+  static const _kUsbDirectKey = 'eny_deck_usb_direct_v1';
+  static const _kDeviceIdKey = 'eny_deck_device_id_v1';
+  static const _kMacrosKey = 'eny_deck_macros_v1';
+  static const _widgetChannel = MethodChannel('com.eny.eny_deck/widget');
+
+  final Battery _battery = Battery();
+
+  List<DeckHostProfile> hosts = [];
+  String? activeHostId;
+  DeckThemeId themeId = DeckThemeId.macosDarkGlass;
+  bool usbDirect = false;
+  bool compactMiniMode = false;
+  bool fullscreenMode = false;
+
+  DeckConnState connState = DeckConnState.disconnected;
+  int? latencyMs;
+  String? lastError;
+  DeckSnapshot snapshot = const DeckSnapshot();
+  List<DiscoveredHost> discovered = [];
+  bool scanningLan = false;
+
+  List<Map<String, dynamic>> audioSessions = [];
+  List<Map<String, dynamic>> audioOutputs = [];
+  List<String> syncedLyricsLines = [];
+  String? activeAmbience;
+  String _lastLyricsKey = '';
+  MacroWorkspace macros = MacroWorkspace.defaultWorkspace();
+  List<Map<String, dynamic>> openWindows = [];
+  List<Map<String, dynamic>> clipboardHistory = [];
+  List<Map<String, dynamic>> pocketFiles = [];
+  String pocketNote = '';
+  List<Map<String, dynamic>> notifications = [];
+  Map<String, dynamic> audioBridgeStatus = {};
+
+  String _deviceId = 'deck-device';
+  WebSocketChannel? _channel;
+  StreamSubscription? _sub;
+  Timer? _heartbeatTimer;
+  Timer? _reconnectTimer;
+  Timer? _telemetryTimer;
+  int _lastPingSentMs = 0;
+  bool _manualDisconnect = false;
+
+  VoidCallback? onDevicePinged;
+
+  DeckHostProfile? get activeHost {
+    if (hosts.isEmpty) return null;
+    if (activeHostId == null) return hosts.first;
+    return hosts.firstWhere((h) => h.id == activeHostId, orElse: () => hosts.first);
+  }
+
+  String get _platformTag {
+    if (kIsWeb) return 'web';
+    if (Platform.isAndroid) return 'android';
+    if (Platform.isIOS) return 'ios';
+    return 'desktop';
+  }
+
+  String get _deviceDisplayName {
+    if (kIsWeb) return 'eNY Deck Web';
+    if (Platform.isAndroid) return 'Galaxy Tab (eNY Deck)';
+    if (Platform.isIOS) return 'iPhone (eNY Deck)';
+    return 'eNY Deck';
+  }
+
+  Future<void> init() async {
+    final prefs = await SharedPreferences.getInstance();
+    themeId = DeckThemeId.fromKey(prefs.getString(_kThemeKey));
+    usbDirect = prefs.getBool(_kUsbDirectKey) ?? false;
+    _deviceId = prefs.getString(_kDeviceIdKey) ??
+        'deck-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+    await prefs.setString(_kDeviceIdKey, _deviceId);
+
+    final rawHosts = prefs.getString(_kHostsKey);
+    if (rawHosts != null && rawHosts.isNotEmpty) {
+      try {
+        final list = jsonDecode(rawHosts) as List;
+        hosts = list
+            .whereType<Map>()
+            .map((e) => DeckHostProfile.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      } catch (_) {}
+    }
+    final rawMacros = prefs.getString(_kMacrosKey);
+    if (rawMacros != null && rawMacros.isNotEmpty) {
+      try {
+        macros = MacroWorkspace.fromJson(Map<String, dynamic>.from(jsonDecode(rawMacros) as Map));
+      } catch (_) {}
+    }
+    activeHostId = prefs.getString(_kActiveHostKey);
+    notifyListeners();
+
+    if (activeHost != null) {
+      connect(activeHost!);
+    }
+  }
+
+  Future<void> _persist() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kHostsKey, jsonEncode(hosts.map((h) => h.toJson()).toList()));
+    if (activeHostId != null) {
+      await prefs.setString(_kActiveHostKey, activeHostId!);
+    }
+    await prefs.setString(_kThemeKey, themeId.key);
+    await prefs.setBool(_kUsbDirectKey, usbDirect);
+  }
+
+  Future<void> setTheme(DeckThemeId next) async {
+    themeId = next;
+    notifyListeners();
+    await _persist();
+  }
+
+  void toggleCompactMini() {
+    compactMiniMode = !compactMiniMode;
+    notifyListeners();
+  }
+
+  void setFullscreen(bool enabled) {
+    fullscreenMode = enabled;
+    notifyListeners();
+  }
+
+  Future<void> setUsbDirect(bool enabled) async {
+    usbDirect = enabled;
+    notifyListeners();
+    await _persist();
+    if (activeHost != null) {
+      connect(activeHost!);
+    }
+  }
+
+  Future<void> saveAndConnectHost(DeckHostProfile profile) async {
+    final idx = hosts.indexWhere((h) => h.id == profile.id);
+    if (idx >= 0) {
+      hosts[idx] = profile;
+    } else {
+      hosts.add(profile);
+    }
+    activeHostId = profile.id;
+    await _persist();
+    notifyListeners();
+    connect(profile);
+  }
+
+  Future<void> removeHost(String id) async {
+    hosts.removeWhere((h) => h.id == id);
+    if (activeHostId == id) {
+      disconnect();
+      activeHostId = hosts.isNotEmpty ? hosts.first.id : null;
+    }
+    await _persist();
+    notifyListeners();
+  }
+
+  void connect(DeckHostProfile profile) {
+    _manualDisconnect = false;
+    activeHostId = profile.id;
+    _cleanupSocket();
+    connState = DeckConnState.connecting;
+    lastError = null;
+    notifyListeners();
+
+    final url = profile.wsUrl(
+      deviceId: _deviceId,
+      deviceName: _deviceDisplayName,
+      platform: _platformTag,
+      usbDirect: usbDirect,
+    );
+    try {
+      final ch = WebSocketChannel.connect(Uri.parse(url));
+      _channel = ch;
+      _sub = ch.stream.listen(
+        _handleMessage,
+        onError: (err) {
+          lastError = err.toString();
+          _handleDrop();
+        },
+        onDone: _handleDrop,
+        cancelOnError: true,
+      );
+      connState = DeckConnState.connected;
+      notifyListeners();
+      _startTimers();
+      _sendBatteryTelemetry();
+      _consumePendingWidgetAction();
+    } catch (e) {
+      lastError = e.toString();
+      _handleDrop();
+    }
+  }
+
+  void disconnect() {
+    _manualDisconnect = true;
+    _reconnectTimer?.cancel();
+    _cleanupSocket();
+    connState = DeckConnState.disconnected;
+    latencyMs = null;
+    notifyListeners();
+  }
+
+  void _cleanupSocket() {
+    _heartbeatTimer?.cancel();
+    _telemetryTimer?.cancel();
+    _sub?.cancel();
+    _sub = null;
+    try {
+      _channel?.sink.close();
+    } catch (_) {}
+    _channel = null;
+  }
+
+  void _handleDrop() {
+    _cleanupSocket();
+    if (connState != DeckConnState.disconnected) {
+      connState = DeckConnState.disconnected;
+      latencyMs = null;
+      notifyListeners();
+    }
+    if (!_manualDisconnect && activeHost != null) {
+      _reconnectTimer?.cancel();
+      _reconnectTimer = Timer(const Duration(seconds: 3), () {
+        if (!_manualDisconnect && activeHost != null && connState == DeckConnState.disconnected) {
+          connect(activeHost!);
+        }
+      });
+    }
+  }
+
+  void _startTimers() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (connState != DeckConnState.connected) return;
+      _lastPingSentMs = DateTime.now().millisecondsSinceEpoch;
+      sendCommand({'type': 'ping', 't': _lastPingSentMs});
+    });
+
+    _telemetryTimer?.cancel();
+    _telemetryTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      _sendBatteryTelemetry();
+    });
+  }
+
+  Future<void> _sendBatteryTelemetry() async {
+    if (connState != DeckConnState.connected) return;
+    try {
+      final level = await _battery.batteryLevel;
+      final state = await _battery.batteryState;
+      sendCommand({
+        'type': 'telemetry',
+        'battery': level,
+        'charging': state == BatteryState.charging || state == BatteryState.full,
+        'latency_ms': latencyMs,
+        'name': _deviceDisplayName,
+        'platform': _platformTag,
+      });
+    } catch (_) {}
+  }
+
+  void _handleMessage(dynamic raw) {
+    if (raw is! String) return;
+    try {
+      final msg = jsonDecode(raw) as Map<String, dynamic>;
+      final evt = (msg['event'] ?? '').toString();
+      if (evt == 'pong') {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (_lastPingSentMs > 0) {
+          latencyMs = (now - _lastPingSentMs).clamp(0, 9999);
+          notifyListeners();
+        }
+      } else if (evt == 'snapshot') {
+        final prevTitle = snapshot.mediaTitle;
+        snapshot = DeckSnapshot.fromJson(msg);
+        notifyListeners();
+        _syncAndroidWidget();
+        if (snapshot.mediaTitle.isNotEmpty && snapshot.mediaTitle != prevTitle) {
+          fetchLyricsIfNeeded();
+        }
+      } else if (evt == 'ping') {
+        onDevicePinged?.call();
+      } else if (evt == 'disconnect') {
+        disconnect();
+      }
+    } catch (_) {}
+  }
+
+  void sendCommand(Map<String, dynamic> payload) {
+    if (_channel == null || connState != DeckConnState.connected) return;
+    try {
+      _channel!.sink.add(jsonEncode(payload));
+    } catch (_) {}
+  }
+
+  void setBrightness(int value) => sendCommand({'type': 'brightness', 'value': value.clamp(0, 100)});
+  void setVolume(int value) => sendCommand({'type': 'volume', 'value': value.clamp(0, 100)});
+  void mediaAction(String action) => sendCommand({'type': 'media', 'action': action});
+  void toggleDesktop(String name) => sendCommand({'type': 'toggle', 'name': name});
+  void launchAction(String id) => sendCommand({'type': 'launch', 'id': id});
+  void powerAction(String action) => sendCommand({'type': 'power', 'action': action});
+  void pingLaptop() => sendCommand({'type': 'ping_laptop'});
+
+  void toggleAmbience(String id) {
+    activeAmbience = (activeAmbience == id) ? null : id;
+    notifyListeners();
+    sendCommand({'type': 'ambience', 'preset': activeAmbience ?? 'off'});
+  }
+
+  Future<Map<String, dynamic>?> _httpJson(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? body,
+  }) async {
+    final host = activeHost;
+    if (host == null || kIsWeb) return null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final uri = Uri.parse('${host.baseUrl(usbDirect: usbDirect)}$path');
+      final req = method == 'POST' ? await client.postUrl(uri) : await client.getUrl(uri);
+      if (host.token.isNotEmpty) {
+        req.headers.set('X-Deck-Token', host.token);
+      }
+      if (body != null) {
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode(body));
+      }
+      final resp = await req.close().timeout(const Duration(seconds: 4));
+      final text = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(text);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+    } catch (_) {
+    } finally {
+      client.close(force: true);
+    }
+    return null;
+  }
+
+  Future<void> refreshAudioMixer() async {
+    if (activeHost == null) return;
+    final results = await Future.wait([
+      _httpJson('/api/audio/sessions'),
+      _httpJson('/api/audio/outputs'),
+    ]);
+    final sessRes = results[0];
+    final outRes = results[1];
+    if (sessRes != null && sessRes['sessions'] is List) {
+      audioSessions = (sessRes['sessions'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+    if (outRes != null && outRes['outputs'] is List) {
+      audioOutputs = (outRes['outputs'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } else if (outRes != null && outRes['devices'] is List) {
+      audioOutputs = (outRes['devices'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+    notifyListeners();
+  }
+
+  Future<void> setAppVolume(String app, {int? level, bool? mute}) async {
+    final payload = <String, dynamic>{'app': app};
+    if (level != null) payload['volume'] = level.clamp(0, 100);
+    if (mute != null) payload['mute'] = mute;
+    await _httpJson('/api/audio/session-volume', method: 'POST', body: payload);
+    await refreshAudioMixer();
+  }
+
+  Future<void> setAudioOutput(String deviceId) async {
+    if (deviceId.isEmpty) return;
+    await _httpJson('/api/audio/set-output', method: 'POST', body: {'id': deviceId, 'device_id': deviceId});
+    await refreshAudioMixer();
+  }
+
+  Future<void> fetchLyricsIfNeeded() async {
+    final title = snapshot.mediaTitle.trim();
+    final artist = snapshot.mediaArtist.trim();
+    if (title.isEmpty) {
+      if (syncedLyricsLines.isNotEmpty) {
+        syncedLyricsLines = [];
+        _lastLyricsKey = '';
+        notifyListeners();
+      }
+      return;
+    }
+    final key = '$title|$artist';
+    if (key == _lastLyricsKey) return;
+    _lastLyricsKey = key;
+    final qp = Uri(queryParameters: {'title': title, 'artist': artist}).query;
+    final res = await _httpJson('/api/music/lyrics?$qp');
+    if (res == null) return;
+    final lines = <String>[];
+    if (res['lines'] is List) {
+      for (final item in res['lines'] as List) { 
+        if (item is Map && item['text'] != null) {
+          final t = item['text'].toString().trim();
+          if (t.isNotEmpty) lines.add(t);
+        } else if (item is String && item.trim().isNotEmpty) {
+          lines.add(item.trim());
+        }
+      }
+    } else if (res['plain'] is String && (res['plain'] as String).trim().isNotEmpty) {
+      lines.addAll(
+        (res['plain'] as String).split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).take(12),
+      );
+    }
+    syncedLyricsLines = lines;
+    notifyListeners();
+  }
+
+  void runMacroSteps(List<MacroStep> steps) {
+    if (steps.isEmpty) return;
+    final payload = steps.map((s) => s.toJson()).toList();
+    if (connState == DeckConnState.connected) {
+      sendCommand({'type': 'macro_run', 'steps': payload});
+    } else {
+      _httpJson('/api/deck/macros/run', method: 'POST', body: {'steps': payload});
+    }
+  }
+
+  Future<void> syncMacrosFromHost() async {
+    final res = await _httpJson('/api/deck/macros');
+    if (res != null && res['macros'] is Map) {
+      try {
+        macros = MacroWorkspace.fromJson(Map<String, dynamic>.from(res['macros'] as Map));
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kMacrosKey, jsonEncode(macros.toJson()));
+        notifyListeners();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> updateMacros(MacroWorkspace next) async {
+    macros = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kMacrosKey, jsonEncode(macros.toJson()));
+    await _httpJson('/api/deck/macros', method: 'POST', body: {'macros': macros.toJson()});
+  }
+
+  Future<void> refreshOpenWindows() async {
+    final res = await _httpJson('/api/deck/windows');
+    if (res != null && res['windows'] is List) {
+      openWindows = (res['windows'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      notifyListeners();
+    }
+  }
+
+  Future<Uint8List?> fetchScreenFrame({int hwnd = 0, int width = 1280, int quality = 65}) async {
+    final host = activeHost;
+    if (host == null || kIsWeb) return null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final uri = Uri.parse('${host.baseUrl(usbDirect: usbDirect)}/api/deck/screen/frame?hwnd=$hwnd&w=$width&q=$quality');
+      final req = await client.getUrl(uri);
+      if (host.token.isNotEmpty) {
+        req.headers.set('X-Deck-Token', host.token);
+      }
+      final resp = await req.close().timeout(const Duration(seconds: 3));
+      if (resp.statusCode == 200) {
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in resp) {
+          builder.add(chunk);
+        }
+        return builder.takeBytes();
+      }
+    } catch (_) {
+    } finally {
+      client.close(force: true);
+    }
+    return null;
+  }
+
+  void sendSpenEvent({
+    required String action,
+    required double x,
+    required double y,
+    int hwnd = 0,
+    double pressure = 0.6,
+    double tiltDeg = 0,
+    bool barrel = false,
+  }) {
+    sendCommand({
+      'type': 'spen',
+      'action': action,
+      'x': x,
+      'y': y,
+      'hwnd': hwnd,
+      'pressure': pressure,
+      'tilt': tiltDeg,
+      'barrel': barrel,
+    });
+  }
+
+  void sendTrackpadEvent(Map<String, dynamic> payload) {
+    sendCommand({'type': 'trackpad', ...payload});
+  }
+
+  void sendTypedText(String text) {
+    if (text.isEmpty) return;
+    sendCommand({'type': 'type_text', 'text': text});
+  }
+
+  void presenterAction(String action) {
+    sendCommand({'type': 'presenter', 'action': action});
+  }
+
+  Future<void> refreshPocketState() async {
+    final res = await _httpJson('/api/pocket/state');
+    if (res == null) return;
+    if (res['clipboard'] is List) {
+      clipboardHistory = (res['clipboard'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    } else if (res['history'] is List) {
+      clipboardHistory = (res['history'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    if (res['shelf'] is List) {
+      pocketFiles = (res['shelf'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    if (res['notes'] is String) {
+      pocketNote = res['notes'] as String;
+    }
+    notifyListeners();
+  }
+
+  Future<void> pushClipboardToLaptop(String text) async {
+    await _httpJson('/api/pocket/clipboard/copy', method: 'POST', body: {'text': text});
+    await refreshPocketState();
+  }
+
+  Future<void> pinClipboardItem(String id) async {
+    await _httpJson('/api/pocket/clipboard/pin', method: 'POST', body: {'id': id});
+    await refreshPocketState();
+  }
+
+  Future<void> deleteClipboardItem(String id) async {
+    await _httpJson('/api/pocket/clipboard/delete', method: 'POST', body: {'id': id});
+    await refreshPocketState();
+  }
+
+  Future<void> savePocketNote(String text) async {
+    pocketNote = text;
+    await _httpJson('/api/pocket/notes', method: 'POST', body: {'text': text, 'notes': text});
+  }
+
+  Future<void> refreshNotifications() async {
+    final res = await _httpJson('/api/deck/notifications');
+    if (res != null && res['notifications'] is List) {
+      notifications = (res['notifications'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      notifyListeners();
+    }
+  }
+
+  Future<void> clearNotifications() async {
+    await _httpJson('/api/deck/notifications/clear', method: 'POST');
+    notifications = [];
+    notifyListeners();
+  }
+
+  void sendNotificationToLaptop({required String title, String body = ''}) {
+    sendCommand({'type': 'notification', 'app': _deviceDisplayName, 'title': title, 'body': body});
+    Future.delayed(const Duration(milliseconds: 300), refreshNotifications);
+  }
+
+  /// Broadcasts a standard UDP Wake-on-LAN magic packet (D3) to activeHost.macAddress.
+  Future<bool> sendWakeOnLan() async {
+    final mac = activeHost?.macAddress.trim() ?? '';
+    if (mac.isEmpty || kIsWeb) return false;
+    final hex = mac.replaceAll(RegExp(r'[^0-9A-Fa-f]'), '');
+    if (hex.length != 12) return false;
+    final macBytes = <int>[];
+    for (var i = 0; i < 12; i += 2) {
+      macBytes.add(int.parse(hex.substring(i, i + 2), radix: 16));
+    }
+    final packet = <int>[...List.filled(6, 0xFF)];
+    for (var i = 0; i < 16; i++) {
+      packet.addAll(macBytes);
+    }
+    RawDatagramSocket? sock;
+    try {
+      sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      sock.broadcastEnabled = true;
+      sock.send(packet, InternetAddress('255.255.255.255'), 9);
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      sock?.close();
+    }
+  }
+
+  Future<void> refreshAudioBridgeStatus() async {
+    final res = await _httpJson('/api/deck/audio/status');
+    if (res != null) {
+      audioBridgeStatus = res;
+      notifyListeners();
+    }
+  }
+
+  void playSoundpad(String cueId) {
+    if (cueId.isEmpty) return;
+    if (connState == DeckConnState.connected) {
+      sendCommand({'type': 'soundpad', 'id': cueId});
+    } else {
+      _httpJson('/api/deck/soundpad/play', method: 'POST', body: {'id': cueId});
+    }
+  }
+
+  void setWirelessMicState({required bool active, required bool noiseGate}) {
+    sendCommand({'type': 'mic_state', 'active': active, 'noise_gate': noiseGate});
+  }
+
+  Future<void> _syncAndroidWidget() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _widgetChannel.invokeMethod('updateWidget', {
+        'host': activeHost?.name ?? 'eNY Deck',
+        'cpu': snapshot.cpuPct.round(),
+        'ram': snapshot.ramPct.round(),
+        'battery': snapshot.batteryPct,
+        'online': connState == DeckConnState.connected,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _consumePendingWidgetAction() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      final act = await _widgetChannel.invokeMethod<String>('consumePendingAction');
+      if (act == 'lock') powerAction('lock');
+      if (act == 'mic_mute') toggleDesktop('mic_mute');
+      if (act == 'awake') toggleDesktop('awake');
+      if (act == 'ping_laptop') pingLaptop();
+    } catch (_) {}
+  }
+
+  /// Broadcasts ENY_DECK_DISCOVER over UDP 48765 to find eNY island hosts on LAN.
+  Future<void> scanLanHosts() async {
+    if (scanningLan || kIsWeb) return;
+    scanningLan = true;
+    discovered = [];
+    notifyListeners();
+
+    RawDatagramSocket? sock;
+    try {
+      sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      sock.broadcastEnabled = true;
+      final found = <String, DiscoveredHost>{};
+      sock.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = sock?.receive();
+        if (dg == null) return;
+        try {
+          final obj = jsonDecode(utf8.decode(dg.data)) as Map<String, dynamic>;
+          final name = (obj['name'] ?? dg.address.address).toString();
+          final port = (obj['port'] is int) ? obj['port'] as int : 8765;
+          final mac = (obj['mac'] ?? '').toString();
+          final key = '${dg.address.address}:$port';
+          found[key] = DiscoveredHost(
+            name: name,
+            host: dg.address.address,
+            port: port,
+            macAddress: mac,
+          );
+          discovered = found.values.toList();
+          notifyListeners();
+        } catch (_) {}
+      });
+      final payload = utf8.encode('ENY_DECK_DISCOVER');
+      sock.send(payload, InternetAddress('255.255.255.255'), 48765);
+      await Future.delayed(const Duration(milliseconds: 1600));
+    } catch (_) {
+    } finally {
+      sock?.close();
+      scanningLan = false;
+      notifyListeners();
+    }
+  }
+
+  /// Export saved hosts, theme, and connection settings as portable JSON (E5).
+  String exportProfileJson() {
+    return const JsonEncoder.withIndent('  ').convert({
+      'app': 'eny-deck',
+      'version': 1,
+      'theme': themeId.key,
+      'usb_direct': usbDirect,
+      'active_host_id': activeHostId,
+      'hosts': hosts.map((h) => h.toJson()).toList(),
+    });
+  }
+
+  /// Import profile JSON (E5) and apply immediately.
+  Future<bool> importProfileJson(String rawJson) async {
+    try {
+      final obj = jsonDecode(rawJson) as Map<String, dynamic>;
+      if (obj['app'] != 'eny-deck') return false;
+      if (obj['theme'] is String) {
+        themeId = DeckThemeId.fromKey(obj['theme'] as String);
+      }
+      if (obj['usb_direct'] is bool) {
+        usbDirect = obj['usb_direct'] as bool;
+      }
+      if (obj['hosts'] is List) {
+        hosts = (obj['hosts'] as List)
+            .whereType<Map>()
+            .map((e) => DeckHostProfile.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+      activeHostId = obj['active_host_id']?.toString();
+      await _persist();
+      notifyListeners();
+      if (activeHost != null) connect(activeHost!);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _reconnectTimer?.cancel();
+    _cleanupSocket();
+    super.dispose();
+  }
+}

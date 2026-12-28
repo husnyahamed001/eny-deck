@@ -1,0 +1,410 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../services/deck_connection.dart';
+import '../theme/deck_themes.dart';
+import '../widgets/desk_companion.dart';
+import '../widgets/macos_chrome.dart';
+import '../widgets/telemetry_ring.dart';
+
+class DeckTabView extends StatefulWidget {
+  final DeckConnectionService conn;
+  final DeckPalette palette;
+  final bool isWide;
+  final bool isCompact;
+
+  const DeckTabView({
+    super.key,
+    required this.conn,
+    required this.palette,
+    required this.isWide,
+    required this.isCompact,
+  });
+
+  @override
+  State<DeckTabView> createState() => _DeckTabViewState();
+}
+
+class _DeckTabViewState extends State<DeckTabView> {
+  double? _dragBrightness;
+  double? _dragVolume;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.conn.refreshAudioMixer();
+    widget.conn.fetchLyricsIfNeeded();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.conn;
+    final p = widget.palette;
+    final snap = c.snapshot;
+    final brVal = (_dragBrightness ?? snap.brightness.toDouble()).clamp(0.0, 100.0);
+    final volVal = (_dragVolume ?? snap.volume.toDouble()).clamp(0.0, 100.0);
+
+    final telemetryCard = GlassCard(
+      palette: p,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.speed_rounded, size: 15, color: p.accent),
+              const SizedBox(width: 6),
+              Text('SYSTEM TELEMETRY', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: p.textMuted)),
+              const Spacer(),
+              if (snap.activeWindowProcess.isNotEmpty)
+                Text(
+                  snap.activeWindowProcess,
+                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: p.accent),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              TelemetryRing(
+                progress: snap.cpuPct / 100.0,
+                valueText: '${snap.cpuPct.round()}%',
+                label: 'CPU',
+                color: p.accent,
+                palette: p,
+                size: widget.isCompact ? 68 : 78,
+              ),
+              TelemetryRing(
+                progress: snap.ramPct / 100.0,
+                valueText: '${snap.ramPct.round()}%',
+                label: 'RAM',
+                color: const Color(0xFF818CF8),
+                palette: p,
+                size: widget.isCompact ? 68 : 78,
+              ),
+              TelemetryRing(
+                progress: snap.batteryPct / 100.0,
+                valueText: '${snap.batteryPct}%',
+                label: 'Battery',
+                subLabel: snap.batteryCharging ? 'Charging' : null,
+                color: p.good,
+                palette: p,
+                size: widget.isCompact ? 68 : 78,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    final slidersCard = GlassCard(
+      palette: p,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('LAPTOP HARDWARE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: p.textMuted)),
+          const SizedBox(height: 10),
+          _sliderRow(
+            p,
+            icon: Icons.wb_sunny_outlined,
+            label: 'Brightness',
+            value: brVal,
+            onChanged: (v) => setState(() => _dragBrightness = v),
+            onChangeEnd: (v) {
+              HapticFeedback.selectionClick();
+              c.setBrightness(v.round());
+              setState(() => _dragBrightness = null);
+            },
+          ),
+          const SizedBox(height: 8),
+          _sliderRow(
+            p,
+            icon: snap.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+            label: 'Master Volume',
+            value: volVal,
+            onChanged: (v) => setState(() => _dragVolume = v),
+            onChangeEnd: (v) {
+              HapticFeedback.selectionClick();
+              c.setVolume(v.round());
+              setState(() => _dragVolume = null);
+            },
+          ),
+        ],
+      ),
+    );
+
+    final togglesCard = GlassCard(
+      palette: p,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('DESKTOP CONTROLS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: p.textMuted)),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _toggleTile(p, Icons.lock_outline_rounded, 'Lock', false, () => c.powerAction('lock')),
+              _toggleTile(p, Icons.bedtime_outlined, 'Sleep', false, () => c.powerAction('sleep')),
+              _toggleTile(p, Icons.coffee_outlined, 'Awake', snap.awakeActive, () => c.toggleDesktop('awake')),
+              _toggleTile(p, Icons.mic_off_outlined, 'Mic Mute', false, () => c.toggleDesktop('mic_mute')),
+              _toggleTile(p, Icons.desktop_windows_outlined, 'Clean Desk', !snap.desktopIconsVisible, () => c.toggleDesktop('desktop_icons')),
+              _toggleTile(p, Icons.notifications_active_outlined, 'Ping PC', false, c.pingLaptop),
+            ],
+          ),
+          if (snap.actions.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('QUICK LAUNCH', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 0.7, color: p.textMuted)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 7,
+              runSpacing: 7,
+              children: snap.actions.map((a) {
+                return _toggleTile(
+                  p,
+                  Icons.bolt_rounded,
+                  (a['name'] ?? 'Run').toString(),
+                  false,
+                  () => c.launchAction((a['id'] ?? '').toString()),
+                );
+              }).toList(),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    final mediaCard = GlassCard(
+      palette: p,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.music_note_rounded, size: 15, color: p.accent),
+              const SizedBox(width: 6),
+              Text('LAPTOP MEDIA CONTROL', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: p.textMuted)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: p.accentSoft,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: p.accent.withValues(alpha: 0.4)),
+                ),
+                child: Icon(Icons.album_rounded, color: p.accent, size: 26),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      snap.mediaTitle.isNotEmpty ? snap.mediaTitle : 'Nothing Playing on Laptop',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      snap.mediaArtist.isNotEmpty ? snap.mediaArtist : 'Controls Spotify, YouTube, or eNY Music',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: p.textMuted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IconButton(
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  c.mediaAction('prev');
+                },
+                icon: Icon(Icons.skip_previous_rounded, color: p.textPrimary),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  c.mediaAction('play_pause');
+                },
+                style: FilledButton.styleFrom(
+                  shape: const CircleBorder(),
+                  padding: const EdgeInsets.all(14),
+                  backgroundColor: p.accent,
+                  foregroundColor: Colors.black,
+                ),
+                child: Icon(snap.mediaPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 22),
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  c.mediaAction('next');
+                },
+                icon: Icon(Icons.skip_next_rounded, color: p.textPrimary),
+              ),
+            ],
+          ),
+          if (c.syncedLyricsLines.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: p.subtleBg,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                c.syncedLyricsLines.first,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, fontStyle: FontStyle.italic, color: p.textMuted),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Text('AMBIENT SOUNDSCAPES', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.7, color: p.textMuted)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _ambienceChip(p, 'rain', 'Rain', Icons.water_drop_outlined, c),
+              _ambienceChip(p, 'brown', 'Brown', Icons.graphic_eq_rounded, c),
+              _ambienceChip(p, 'white', 'White', Icons.air_rounded, c),
+              _ambienceChip(p, 'cafe', 'Cafe', Icons.local_cafe_outlined, c),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    final companionCard = DeskCompanionCard(conn: c, palette: p);
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(widget.isCompact ? 10 : 16),
+      child: widget.isWide
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    children: [
+                      telemetryCard,
+                      const SizedBox(height: 12),
+                      slidersCard,
+                      const SizedBox(height: 12),
+                      togglesCard,
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    children: [
+                      mediaCard,
+                      const SizedBox(height: 12),
+                      companionCard,
+                    ],
+                  ),
+                ),
+              ],
+            )
+          : Column(
+              children: [
+                telemetryCard,
+                const SizedBox(height: 12),
+                slidersCard,
+                const SizedBox(height: 12),
+                mediaCard,
+                const SizedBox(height: 12),
+                togglesCard,
+                const SizedBox(height: 12),
+                companionCard,
+              ],
+            ),
+    );
+  }
+
+  Widget _sliderRow(
+    DeckPalette p, {
+    required IconData icon,
+    required String label,
+    required double value,
+    required ValueChanged<double> onChanged,
+    required ValueChanged<double> onChangeEnd,
+  }) {
+    return Column(
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 16, color: p.accent),
+            const SizedBox(width: 7),
+            Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
+            const Spacer(),
+            Text('${value.round()}%', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.accent)),
+          ],
+        ),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 5,
+            activeTrackColor: p.accent,
+            inactiveTrackColor: p.subtleBg,
+            thumbColor: Colors.white,
+          ),
+          child: Slider(
+            value: value,
+            min: 0,
+            max: 100,
+            onChanged: onChanged,
+            onChangeEnd: onChangeEnd,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _toggleTile(DeckPalette p, IconData icon, String label, bool active, VoidCallback onTap) {
+    return InkWell(
+      onTap: () {
+        HapticFeedback.lightImpact();
+        onTap();
+      },
+      borderRadius: BorderRadius.circular(12),
+      child: AnimatedContainer(
+        duration: DeckMotion.springFast,
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: active ? p.accentSoft : p.subtleBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: active ? p.accent : p.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: active ? p.accent : p.textMuted),
+            const SizedBox(width: 6),
+            Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _ambienceChip(DeckPalette p, String id, String label, IconData icon, DeckConnectionService c) {
+    final active = c.activeAmbience == id;
+    return _toggleTile(p, icon, label, active, () => c.toggleAmbience(id));
+  }
+}

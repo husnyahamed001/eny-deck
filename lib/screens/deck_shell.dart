@@ -1,0 +1,186 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../services/deck_connection.dart';
+import '../theme/deck_themes.dart';
+import '../widgets/macos_chrome.dart';
+import 'audio_tab.dart';
+import 'deck_tab.dart';
+import 'macros_tab.dart';
+import 'pairing_sheet.dart';
+import 'pocket_tab.dart';
+import 'screen_tab.dart';
+
+class DeckShell extends StatefulWidget {
+  final DeckConnectionService conn;
+
+  const DeckShell({super.key, required this.conn});
+
+  @override
+  State<DeckShell> createState() => _DeckShellState();
+}
+
+class _DeckShellState extends State<DeckShell> {
+  int _activeTab = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.conn.onDevicePinged = _showPingBanner;
+  }
+
+  void _showPingBanner() {
+    if (!mounted) return;
+    HapticFeedback.heavyImpact();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Find My Device Ping received from laptop'),
+        duration: Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _toggleFullscreen() async {
+    final next = !widget.conn.fullscreenMode;
+    widget.conn.setFullscreen(next);
+    if (next) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      try {
+        await WakelockPlus.enable();
+      } catch (_) {}
+    } else {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      try {
+        await WakelockPlus.disable();
+      } catch (_) {}
+    }
+  }
+
+  void _cycleTheme() {
+    const all = DeckThemeId.values;
+    final idx = (all.indexOf(widget.conn.themeId) + 1) % all.length;
+    widget.conn.setTheme(all[idx]);
+  }
+
+  void _openPairingSheet(DeckPalette palette) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => PairingAndSettingsSheet(conn: widget.conn, palette: palette),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.conn,
+      builder: (context, _) {
+        final palette = DeckPalette.of(widget.conn.themeId);
+
+        return Scaffold(
+          body: AnimatedContainer(
+            duration: DeckMotion.springStandard,
+            curve: DeckMotion.smoothCurve,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: palette.bgGradient,
+              ),
+            ),
+            child: SafeArea(
+              top: !widget.conn.fullscreenMode,
+              bottom: !widget.conn.fullscreenMode,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final isWide = constraints.maxWidth >= 840;
+                  final isCompact = widget.conn.compactMiniMode || constraints.maxWidth < 460;
+
+                  return Column(
+                    children: [
+                      MacWindowTopBar(
+                        palette: palette,
+                        conn: widget.conn,
+                        activeTab: _activeTab,
+                        isWide: isWide,
+                        onTabChanged: (i) => setState(() => _activeTab = i),
+                        onClosePressed: () {
+                          widget.conn.disconnect();
+                          _openPairingSheet(palette);
+                        },
+                        onMiniPressed: widget.conn.toggleCompactMini,
+                        onFullscreenPressed: _toggleFullscreen,
+                        onOpenPairing: () => _openPairingSheet(palette),
+                        onCycleTheme: _cycleTheme,
+                      ),
+                      Expanded(
+                        child: AnimatedSwitcher(
+                          duration: DeckMotion.springFast,
+                          switchInCurve: DeckMotion.smoothCurve,
+                          child: _buildActivePage(palette, isWide: isWide, isCompact: isCompact),
+                        ),
+                      ),
+                      if (!isWide)
+                        AdaptiveBottomNav(
+                          palette: palette,
+                          activeTab: _activeTab,
+                          onTabChanged: (i) => setState(() => _activeTab = i),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildActivePage(DeckPalette p, {required bool isWide, required bool isCompact}) {
+    if (_activeTab == 0) {
+      return DeckTabView(
+        key: const ValueKey('tab-deck'),
+        conn: widget.conn,
+        palette: p,
+        isWide: isWide,
+        isCompact: isCompact,
+      );
+    }
+    if (_activeTab == 1) {
+      return MacrosTabView(
+        key: const ValueKey('tab-macros'),
+        conn: widget.conn,
+        palette: p,
+        isWide: isWide,
+        isCompact: isCompact,
+      );
+    }
+    if (_activeTab == 2) {
+      return ScreenTabView(
+        key: const ValueKey('tab-screen'),
+        conn: widget.conn,
+        palette: p,
+        isWide: isWide,
+        isCompact: isCompact,
+      );
+    }
+    if (_activeTab == 3) {
+      return AudioMixerTabView(
+        key: const ValueKey('tab-audio'),
+        conn: widget.conn,
+        palette: p,
+        isWide: isWide,
+      );
+    }
+    return PocketTabView(
+      key: const ValueKey('tab-pocket'),
+      conn: widget.conn,
+      palette: p,
+      isWide: isWide,
+      isCompact: isCompact,
+    );
+  }
+}
