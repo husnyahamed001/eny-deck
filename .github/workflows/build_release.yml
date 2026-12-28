@@ -74,7 +74,7 @@ jobs:
             python3 -c "import plistlib; b=plistlib.load(open('ios/Runner/Info.plist','rb')); c=plistlib.load(open('/tmp/eny_Info.plist','rb')); b.update(c); plistlib.dump(b, open('ios/Runner/Info.plist','wb'))"
             cp /tmp/eny_Podfile ios/Podfile
             rm -rf test/widget_test.dart
-            sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' ios/Runner.xcodeproj/project.pbxproj
+            sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' ios/Runner.xcodeproj/project.pbxproj
           fi
       - run: flutter pub get
       - name: Install CocoaPods dependencies
