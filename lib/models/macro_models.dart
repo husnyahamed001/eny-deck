@@ -147,9 +147,14 @@ class MacroProfile {
   });
 
   bool matchesProcess(String proc) {
-    final p = proc.trim().toLowerCase();
+    String norm(String s) {
+      final low = s.trim().toLowerCase();
+      return low.endsWith('.exe') ? low.substring(0, low.length - 4) : low;
+    }
+
+    final p = norm(proc);
     if (p.isEmpty || processes.isEmpty) return false;
-    return processes.any((e) => e.trim().toLowerCase() == p);
+    return processes.any((e) => norm(e) == p);
   }
 
   MacroProfile copyWith({String? name, List<String>? processes, String? icon, List<MacroPage>? pages}) =>

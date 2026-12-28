@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../models/macro_models.dart';
 import '../theme/deck_themes.dart';
@@ -9,6 +8,7 @@ class MacroEditorSheet extends StatefulWidget {
   final MacroTile? initialTile;
   final ValueChanged<MacroTile> onSave;
   final VoidCallback? onDelete;
+  final VoidCallback? onHaptic;
 
   const MacroEditorSheet({
     super.key,
@@ -16,6 +16,7 @@ class MacroEditorSheet extends StatefulWidget {
     this.initialTile,
     required this.onSave,
     this.onDelete,
+    this.onHaptic,
   });
 
   @override
@@ -27,6 +28,7 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
   late String _icon;
   late String _color;
   int _triggerTab = 0; // 0 = Tap, 1 = Double-Tap, 2 = Long-Press
+  String? _validationError;
 
   late List<MacroStep> _tapSteps;
   late List<MacroStep> _doubleSteps;
@@ -96,8 +98,21 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
       default:
         step = const MacroStep(type: 'ping_laptop');
     }
-    setState(() => _currentSteps.add(step));
-    HapticFeedback.selectionClick();
+    setState(() {
+      _currentSteps.add(step);
+      _validationError = null;
+    });
+    widget.onHaptic?.call();
+  }
+
+  void _moveStep(int idx, int delta) {
+    final target = idx + delta;
+    if (target < 0 || target >= _currentSteps.length) return;
+    setState(() {
+      final item = _currentSteps.removeAt(idx);
+      _currentSteps.insert(target, item);
+    });
+    widget.onHaptic?.call();
   }
 
   String _hintForType(String t) {
@@ -117,6 +132,8 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
         return 'awake, mic_mute, desktop_icons';
       case 'power':
         return 'lock or sleep';
+      case 'ping_laptop':
+        return 'No value needed';
       default:
         return '';
     }
@@ -124,7 +141,14 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
 
   void _save() {
     final label = _labelCtrl.text.trim();
-    if (label.isEmpty) return;
+    if (label.isEmpty) {
+      setState(() => _validationError = 'Enter a tile label before saving.');
+      return;
+    }
+    if (_tapSteps.isEmpty && _doubleSteps.isEmpty && _longSteps.isEmpty) {
+      setState(() => _validationError = 'Add at least one step to Tap, Double-Tap, or Hold.');
+      return;
+    }
     final id = widget.initialTile?.id ?? 'm-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
     widget.onSave(
       MacroTile(
@@ -221,7 +245,7 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
             Wrap(
               spacing: 6,
               runSpacing: 6,
-              children: kMacroIconCatalog.entries.take(16).map((e) {
+              children: kMacroIconCatalog.entries.map((e) {
                 final sel = _icon == e.key;
                 return InkWell(
                   onTap: () => setState(() => _icon = e.key),
@@ -267,7 +291,7 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
                   final step = _currentSteps[idx];
                   return Container(
                     margin: const EdgeInsets.only(bottom: 6),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
                       color: p.subtleBg,
                       borderRadius: BorderRadius.circular(12),
@@ -280,8 +304,29 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
                         Expanded(
                           child: Text(step.summary, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textPrimary)),
                         ),
+                        if (idx > 0)
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Move up',
+                            onPressed: () => _moveStep(idx, -1),
+                            icon: Icon(Icons.keyboard_arrow_up_rounded, size: 18, color: p.textMuted),
+                          ),
+                        if (idx < _currentSteps.length - 1)
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Move down',
+                            onPressed: () => _moveStep(idx, 1),
+                            icon: Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: p.textMuted),
+                          ),
                         IconButton(
                           visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                          padding: EdgeInsets.zero,
+                          tooltip: 'Remove step',
                           onPressed: () => setState(() => _currentSteps.removeAt(idx)),
                           icon: Icon(Icons.remove_circle_outline_rounded, size: 18, color: p.textMuted),
                         ),
@@ -306,6 +351,7 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
                     DropdownMenuItem(value: 'media', child: Text('Media')),
                     DropdownMenuItem(value: 'toggle', child: Text('Toggle')),
                     DropdownMenuItem(value: 'power', child: Text('Power')),
+                    DropdownMenuItem(value: 'ping_laptop', child: Text('Ping PC')),
                   ],
                   onChanged: (v) {
                     if (v == null) return;
@@ -319,6 +365,7 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
                       if (v == 'media') _stepValueCtrl.text = 'play_pause';
                       if (v == 'toggle') _stepValueCtrl.text = 'awake';
                       if (v == 'power') _stepValueCtrl.text = 'lock';
+                      if (v == 'ping_laptop') _stepValueCtrl.text = '';
                     });
                   },
                 ),
@@ -326,6 +373,7 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
                 Expanded(
                   child: TextField(
                     controller: _stepValueCtrl,
+                    enabled: _newStepType != 'ping_laptop',
                     style: TextStyle(color: p.textPrimary, fontSize: 12.5),
                     decoration: InputDecoration(
                       isDense: true,
@@ -345,6 +393,13 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
                 ),
               ],
             ),
+            if (_validationError != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _validationError!,
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.danger),
+              ),
+            ],
             const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,

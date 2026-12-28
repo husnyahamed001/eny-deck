@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../models/macro_models.dart';
 import '../services/deck_connection.dart';
@@ -28,6 +27,7 @@ class MacrosTabView extends StatefulWidget {
 class _MacrosTabViewState extends State<MacrosTabView> {
   final PageController _pageCtrl = PageController();
   String? _manualProfileId;
+  String? _lastProfileId;
   int _activePageIdx = 0;
   bool _editMode = false;
   String? _flashingTileId;
@@ -42,6 +42,14 @@ class _MacrosTabViewState extends State<MacrosTabView> {
   void dispose() {
     _pageCtrl.dispose();
     super.dispose();
+  }
+
+  void _jumpToPageSafe(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _pageCtrl.hasClients) {
+        _pageCtrl.jumpToPage(index);
+      }
+    });
   }
 
   MacroProfile _resolveActiveProfile(MacroWorkspace ws, String activeProc) {
@@ -61,7 +69,7 @@ class _MacrosTabViewState extends State<MacrosTabView> {
 
   void _triggerTile(MacroTile tile, List<MacroStep> steps, String gestureLabel) {
     if (steps.isEmpty) return;
-    HapticFeedback.mediumImpact();
+    widget.conn.triggerHaptic(heavy: true);
     setState(() => _flashingTileId = tile.id);
     widget.conn.runMacroSteps(steps);
     Future.delayed(const Duration(milliseconds: 260), () {
@@ -86,6 +94,7 @@ class _MacrosTabViewState extends State<MacrosTabView> {
       builder: (_) => MacroEditorSheet(
         palette: widget.palette,
         initialTile: existing,
+        onHaptic: () => widget.conn.triggerHaptic(),
         onSave: (updated) {
           final ws = widget.conn.macros;
           final nextProfiles = ws.profiles.map((pr) {
@@ -125,6 +134,7 @@ class _MacrosTabViewState extends State<MacrosTabView> {
 
   void _addFolderPage(MacroProfile profile) {
     final ws = widget.conn.macros;
+    int newIdx = 0;
     final nextProfiles = ws.profiles.map((pr) {
       if (pr.id != profile.id) return pr;
       final pages = List<MacroPage>.from(pr.pages);
@@ -135,9 +145,70 @@ class _MacrosTabViewState extends State<MacrosTabView> {
           tiles: const [],
         ),
       );
+      newIdx = pages.length - 1;
       return pr.copyWith(pages: pages);
     }).toList();
+    widget.conn.triggerHaptic();
     widget.conn.updateMacros(ws.copyWith(profiles: nextProfiles));
+    setState(() => _activePageIdx = newIdx);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _pageCtrl.hasClients) {
+        _pageCtrl.animateToPage(
+          newIdx,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  Future<void> _renameFolderPage(MacroProfile profile, MacroPage page) async {
+    final ctrl = TextEditingController(text: page.name);
+    final nextName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: widget.palette.surfaceSolid,
+        title: Text('Rename Folder', style: TextStyle(color: widget.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.w700)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: TextStyle(color: widget.palette.textPrimary),
+          decoration: InputDecoration(
+            hintText: 'Folder name',
+            hintStyle: TextStyle(color: widget.palette.textMuted),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()), child: const Text('Save')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (nextName == null || nextName.isEmpty || nextName == page.name) return;
+    final ws = widget.conn.macros;
+    final nextProfiles = ws.profiles.map((pr) {
+      if (pr.id != profile.id) return pr;
+      final nextPages = pr.pages.map((pg) => pg.id == page.id ? pg.copyWith(name: nextName) : pg).toList();
+      return pr.copyWith(pages: nextPages);
+    }).toList();
+    widget.conn.updateMacros(ws.copyWith(profiles: nextProfiles));
+  }
+
+  void _deleteFolderPage(MacroProfile profile, MacroPage page) {
+    if (profile.pages.length <= 1) return;
+    final ws = widget.conn.macros;
+    int nextSafeIdx = 0;
+    final nextProfiles = ws.profiles.map((pr) {
+      if (pr.id != profile.id) return pr;
+      final remaining = pr.pages.where((pg) => pg.id != page.id).toList();
+      nextSafeIdx = _activePageIdx.clamp(0, remaining.length - 1);
+      return pr.copyWith(pages: remaining);
+    }).toList();
+    widget.conn.triggerHaptic(heavy: true);
+    widget.conn.updateMacros(ws.copyWith(profiles: nextProfiles));
+    setState(() => _activePageIdx = nextSafeIdx);
+    _jumpToPageSafe(nextSafeIdx);
   }
 
   @override
@@ -147,6 +218,11 @@ class _MacrosTabViewState extends State<MacrosTabView> {
     final ws = c.macros;
     final activeProc = c.snapshot.activeWindowProcess;
     final activeProfile = _resolveActiveProfile(ws, activeProc);
+    if (_lastProfileId != null && _lastProfileId != activeProfile.id) {
+      _activePageIdx = 0;
+      _jumpToPageSafe(0);
+    }
+    _lastProfileId = activeProfile.id;
     final pages = activeProfile.pages.isNotEmpty
         ? activeProfile.pages
         : [const MacroPage(id: 'page-empty', name: 'Folder 1')];
@@ -180,11 +256,12 @@ class _MacrosTabViewState extends State<MacrosTabView> {
                             selected: selected,
                             selectedColor: p.accentSoft,
                             onSelected: (_) {
-                              HapticFeedback.selectionClick();
+                              c.triggerHaptic();
                               setState(() {
                                 _manualProfileId = prof.id;
                                 _activePageIdx = 0;
                               });
+                              _jumpToPageSafe(0);
                               if (ws.autoSwitch) {
                                 c.updateMacros(ws.copyWith(autoSwitch: false));
                               }
@@ -198,10 +275,38 @@ class _MacrosTabViewState extends State<MacrosTabView> {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    Text(
-                      'FOLDER: ${currentPage.name.toUpperCase()}',
-                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 0.7, color: p.textMuted),
+                    Flexible(
+                      child: InkWell(
+                        onTap: () => _renameFolderPage(activeProfile, currentPage),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                'FOLDER: ${currentPage.name.toUpperCase()}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 0.7, color: p.textMuted),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(Icons.edit_outlined, size: 12, color: p.textMuted),
+                          ],
+                        ),
+                      ),
                     ),
+                    if (pages.length > 1) ...[
+                      const SizedBox(width: 4),
+                      InkWell(
+                        onTap: () => _deleteFolderPage(activeProfile, currentPage),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(Icons.delete_outline_rounded, size: 14, color: p.danger),
+                        ),
+                      ),
+                    ],
                     const Spacer(),
                     DropdownButton<int>(
                       value: ws.cols.clamp(2, 6),
@@ -344,7 +449,7 @@ class _MacrosTabViewState extends State<MacrosTabView> {
         : 'Auto-Switch OFF';
     return InkWell(
       onTap: () {
-        HapticFeedback.lightImpact();
+        widget.conn.triggerHaptic();
         widget.conn.updateMacros(ws.copyWith(autoSwitch: !autoOn));
       },
       borderRadius: BorderRadius.circular(99),
