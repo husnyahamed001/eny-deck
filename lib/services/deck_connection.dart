@@ -480,7 +480,11 @@ class DeckConnectionService extends ChangeNotifier {
 
   Future<void> setAppVolume(String app, {int? level, bool? mute}) async {
     final payload = <String, dynamic>{'app': app};
-    if (level != null) payload['volume'] = level.clamp(0, 100);
+    if (level != null) {
+      final v = level.clamp(0, 100);
+      payload['level'] = v;
+      payload['volume'] = v;
+    }
     if (mute != null) payload['mute'] = mute;
     await _httpJson('/api/audio/session-volume', method: 'POST', body: payload);
     await refreshAudioMixer();

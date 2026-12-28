@@ -1,7 +1,9 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
@@ -24,18 +26,114 @@ class LiveAudioStreamCard extends StatefulWidget {
 class _LiveAudioStreamCardState extends State<LiveAudioStreamCard> with SingleTickerProviderStateMixin {
   bool _listening = false;
   int _bufferMs = 45;
+  double _liveLevel = 0.0;
+  String? _streamError;
+  HttpClient? _httpClient;
+  StreamSubscription<List<int>>? _streamSub;
   late final AnimationController _waveCtrl;
 
   @override
   void initState() {
     super.initState();
-    _waveCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat();
+    _waveCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
   }
 
   @override
   void dispose() {
+    _stopStream(updateState: false);
     _waveCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _startStream() async {
+    await _stopStream(updateState: false);
+    final host = widget.conn.activeHost;
+    if (host == null || kIsWeb) {
+      setState(() {
+        _listening = false;
+        _streamError = host == null ? 'Connect to a host first' : 'Audio stream unavailable on web';
+      });
+      return;
+    }
+
+    setState(() {
+      _listening = true;
+      _streamError = null;
+      _liveLevel = 0.25;
+    });
+    if (!_waveCtrl.isAnimating) {
+      _waveCtrl.repeat();
+    }
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    _httpClient = client;
+    try {
+      final uri = Uri.parse(
+        '${host.baseUrl(usbDirect: widget.conn.usbDirect)}/api/deck/audio/stream?buffer_ms=$_bufferMs',
+      );
+      final req = await client.getUrl(uri);
+      if (host.token.isNotEmpty) {
+        req.headers.set('X-Deck-Token', host.token);
+        req.headers.set('X-ENY-Pair-Token', host.token);
+      }
+      final resp = await req.close();
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw HttpException('HTTP ${resp.statusCode}');
+      }
+      if (!mounted || !_listening) {
+        client.close(force: true);
+        return;
+      }
+      _streamSub = resp.listen(
+        (chunk) {
+          if (!mounted || !_listening || chunk.length < 4) return;
+          // Sample 16-bit PCM bytes for a lightweight live amplitude meter.
+          var peak = 0;
+          final step = math.max(2, (chunk.length ~/ 64) * 2);
+          for (var i = 0; i + 1 < chunk.length; i += step) {
+            var sample = chunk[i] | (chunk[i + 1] << 8);
+            if (sample >= 32768) sample -= 65536;
+            final absVal = sample.abs();
+            if (absVal > peak) peak = absVal;
+          }
+          final norm = (peak / 24000.0).clamp(0.18, 1.0);
+          _liveLevel = (_liveLevel * 0.65) + (norm * 0.35);
+        },
+        onError: (_) {
+          if (mounted) {
+            _stopStream(error: 'Audio stream disconnected');
+          }
+        },
+        onDone: () {
+          if (mounted && _listening) {
+            _stopStream(error: 'Audio stream ended');
+          }
+        },
+        cancelOnError: true,
+      );
+    } catch (_) {
+      if (mounted) {
+        _stopStream(error: 'Could not connect to laptop audio stream');
+      }
+    }
+  }
+
+  Future<void> _stopStream({bool updateState = true, String? error}) async {
+    final sub = _streamSub;
+    _streamSub = null;
+    await sub?.cancel();
+    _httpClient?.close(force: true);
+    _httpClient = null;
+    if (_waveCtrl.isAnimating) {
+      _waveCtrl.stop();
+    }
+    if (updateState && mounted) {
+      setState(() {
+        _listening = false;
+        _liveLevel = 0.0;
+        _streamError = error;
+      });
+    }
   }
 
   @override
@@ -91,13 +189,24 @@ class _LiveAudioStreamCardState extends State<LiveAudioStreamCard> with SingleTi
                   value: _listening,
                   activeThumbColor: p.accent,
                   onChanged: (v) {
-                    HapticFeedback.mediumImpact();
-                    setState(() => _listening = v);
+                    widget.conn.triggerHaptic(heavy: true);
+                    if (v) {
+                      _startStream();
+                    } else {
+                      _stopStream();
+                    }
                   },
                 ),
               ],
             ),
           ),
+          if (_streamError != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              _streamError!,
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: p.danger),
+            ),
+          ],
           const SizedBox(height: 12),
           SizedBox(
             height: 44,
@@ -108,6 +217,7 @@ class _LiveAudioStreamCardState extends State<LiveAudioStreamCard> with SingleTi
                 painter: _StereoWavePainter(
                   phase: _waveCtrl.value * math.pi * 2,
                   active: _listening,
+                  level: _liveLevel,
                   color: p.accent,
                   muted: p.textMuted.withValues(alpha: 0.28),
                 ),
@@ -141,8 +251,11 @@ class _LiveAudioStreamCardState extends State<LiveAudioStreamCard> with SingleTi
     return Expanded(
       child: InkWell(
         onTap: () {
-          HapticFeedback.selectionClick();
+          widget.conn.triggerHaptic();
           setState(() => _bufferMs = ms);
+          if (_listening) {
+            _startStream();
+          }
         },
         borderRadius: BorderRadius.circular(10),
         child: Container(
@@ -163,12 +276,14 @@ class _LiveAudioStreamCardState extends State<LiveAudioStreamCard> with SingleTi
 class _StereoWavePainter extends CustomPainter {
   final double phase;
   final bool active;
+  final double level;
   final Color color;
   final Color muted;
 
   const _StereoWavePainter({
     required this.phase,
     required this.active,
+    this.level = 0.6,
     required this.color,
     required this.muted,
   });
@@ -184,8 +299,9 @@ class _StereoWavePainter extends CustomPainter {
 
     for (var i = 0; i < bars; i++) {
       final x = (i + 0.5) * (size.width / bars);
+      final env = ((math.sin(phase + i * 0.45) + 1) / 2) * ((math.cos(phase * 0.7 + i * 0.22) + 1) / 2);
       final norm = active
-          ? (0.25 + 0.72 * ((math.sin(phase + i * 0.45) + 1) / 2) * ((math.cos(phase * 0.7 + i * 0.22) + 1) / 2))
+          ? (0.18 + (0.78 * level.clamp(0.2, 1.0)) * env)
           : 0.14;
       final h = (size.height * norm).clamp(4.0, size.height);
       final y0 = (size.height - h) / 2;
@@ -195,7 +311,7 @@ class _StereoWavePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _StereoWavePainter oldDelegate) =>
-      oldDelegate.phase != phase || oldDelegate.active != active;
+      oldDelegate.phase != phase || oldDelegate.active != active || oldDelegate.level != level;
 }
 
 class WirelessMicCard extends StatefulWidget {
@@ -217,9 +333,17 @@ class _WirelessMicCardState extends State<WirelessMicCard> {
   bool _pushToTalk = false;
   bool _noiseGate = true;
 
+  @override
+  void dispose() {
+    if (_micLive) {
+      widget.conn.setWirelessMicState(active: false, noiseGate: _noiseGate);
+    }
+    super.dispose();
+  }
+
   void _setLive(bool next) {
     if (_micLive == next) return;
-    HapticFeedback.mediumImpact();
+    widget.conn.triggerHaptic(heavy: true);
     setState(() => _micLive = next);
     widget.conn.setWirelessMicState(active: next, noiseGate: _noiseGate);
   }
@@ -401,7 +525,7 @@ class _InstantSoundpadCardState extends State<InstantSoundpadCard> {
               final flashing = _flashingId == id;
               return GestureDetector(
                 onTap: () {
-                  HapticFeedback.mediumImpact();
+                  widget.conn.triggerHaptic(heavy: true);
                   setState(() => _flashingId = id);
                   widget.conn.playSoundpad(id);
                   Future.delayed(const Duration(milliseconds: 240), () {

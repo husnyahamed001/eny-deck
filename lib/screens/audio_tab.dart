@@ -75,7 +75,7 @@ class _AudioMixerTabViewState extends State<AudioMixerTabView> {
                   selected: isDef,
                   selectedColor: p.accentSoft,
                   onSelected: (_) {
-                    HapticFeedback.lightImpact();
+                    c.triggerHaptic();
                     c.setAudioOutput(id);
                   },
                 );
@@ -124,7 +124,7 @@ class _AudioMixerTabViewState extends State<AudioMixerTabView> {
                         IconButton(
                           tooltip: muted ? 'Unmute $label' : 'Mute $label',
                           onPressed: () {
-                            HapticFeedback.lightImpact();
+                            c.triggerHaptic();
                             c.setAppVolume(appKey, mute: !muted);
                           },
                           icon: Icon(
@@ -159,7 +159,7 @@ class _AudioMixerTabViewState extends State<AudioMixerTabView> {
                                 max: 100,
                                 onChanged: (v) => setState(() => _dragging[appKey] = v),
                                 onChangeEnd: (v) {
-                                  HapticFeedback.selectionClick();
+                                  c.triggerHaptic();
                                   c.setAppVolume(appKey, level: v.round());
                                   setState(() => _dragging.remove(appKey));
                                 },
