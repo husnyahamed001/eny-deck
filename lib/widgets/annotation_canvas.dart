@@ -55,12 +55,20 @@ class AnnotationOverlayPainter extends CustomPainter {
   }
 
   void _drawStroke(Canvas canvas, InkStroke s) {
-    if (s.points.length < 2) return;
+    if (s.points.isEmpty) return;
     final paint = Paint()
       ..color = s.isHighlighter ? s.color.withValues(alpha: 0.32) : s.color
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
       ..style = PaintingStyle.stroke;
+
+    if (s.points.length == 1) {
+      final p0 = s.points.first;
+      final w = s.baseWidth * (0.55 + p0.pressure.clamp(0.1, 1.0) * 0.9);
+      final r = (s.isHighlighter ? w * 1.6 : w * 0.5).clamp(1.5, 24.0);
+      canvas.drawCircle(p0.offset, r, paint..style = PaintingStyle.fill);
+      return;
+    }
 
     for (var i = 1; i < s.points.length; i++) {
       final p0 = s.points[i - 1];
@@ -72,5 +80,8 @@ class AnnotationOverlayPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant AnnotationOverlayPainter oldDelegate) => true;
+  bool shouldRepaint(covariant AnnotationOverlayPainter oldDelegate) =>
+      oldDelegate.strokes.length != strokes.length ||
+      oldDelegate.activeStroke != activeStroke ||
+      oldDelegate.laserPoint != laserPoint;
 }

@@ -5,7 +5,6 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
@@ -34,6 +33,14 @@ class ScreenTabView extends StatefulWidget {
 }
 
 class _ScreenTabViewState extends State<ScreenTabView> {
+  static const List<Color> _inkPalette = [
+    Color(0xFF38BDF8),
+    Color(0xFFEF4444),
+    Color(0xFFF59E0B),
+    Color(0xFF22C55E),
+    Color(0xFFFFFFFF),
+  ];
+
   ScreenMode _mode = ScreenMode.liveScreen;
   int _selectedHwnd = 0;
   String _selectedLabel = 'Full Screen';
@@ -72,6 +79,10 @@ class _ScreenTabViewState extends State<ScreenTabView> {
 
   @override
   void dispose() {
+    if (_dragLock) {
+      widget.conn.sendTrackpadEvent({'action': 'up'});
+      _dragLock = false;
+    }
     _frameTimer?.cancel();
     _fpsTimer?.cancel();
     _kbCtrl.dispose();
@@ -325,7 +336,11 @@ class _ScreenTabViewState extends State<ScreenTabView> {
       padding: const EdgeInsets.only(right: 6),
       child: InkWell(
         onTap: () {
-          HapticFeedback.selectionClick();
+          widget.conn.triggerHaptic();
+          if (_dragLock && m != ScreenMode.trackpad) {
+            widget.conn.sendTrackpadEvent({'action': 'up'});
+            _dragLock = false;
+          }
           setState(() => _mode = m);
         },
         borderRadius: BorderRadius.circular(99),
@@ -395,6 +410,7 @@ class _ScreenTabViewState extends State<ScreenTabView> {
                         onPointerDown: (e) => _handlePenPointer('down', e, size),
                         onPointerMove: (e) => _handlePenPointer('move', e, size),
                         onPointerUp: (e) => _handlePenPointer('up', e, size),
+                        onPointerCancel: (e) => _handlePenPointer('up', e, size),
                         child: CustomPaint(
                           painter: AnnotationOverlayPainter(
                             strokes: _strokes,
@@ -438,51 +454,87 @@ class _ScreenTabViewState extends State<ScreenTabView> {
         GlassCard(
           palette: p,
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _railBtn(p, Icons.edit_rounded, 'Pen', _mode == ScreenMode.annotate && _tool == AnnotationTool.pen, () {
-                setState(() {
-                  _mode = ScreenMode.annotate;
-                  _tool = AnnotationTool.pen;
-                });
-              }),
-              _railBtn(p, Icons.border_color_outlined, 'Highlighter', _mode == ScreenMode.annotate && _tool == AnnotationTool.highlighter, () {
-                setState(() {
-                  _mode = ScreenMode.annotate;
-                  _tool = AnnotationTool.highlighter;
-                });
-              }),
-              _railBtn(p, Icons.flare_rounded, 'Laser Pointer', _mode == ScreenMode.annotate && _tool == AnnotationTool.laser, () {
-                setState(() {
-                  _mode = ScreenMode.annotate;
-                  _tool = AnnotationTool.laser;
-                });
-              }),
-              _railBtn(p, Icons.auto_fix_off_outlined, 'Eraser', _mode == ScreenMode.annotate && _tool == AnnotationTool.eraser, () {
-                setState(() {
-                  _mode = ScreenMode.annotate;
-                  _tool = AnnotationTool.eraser;
-                });
-              }),
-              _railBtn(p, Icons.delete_sweep_outlined, 'Clear Drawings', false, () {
-                setState(() {
-                  _strokes.clear();
-                  _activeStroke = null;
-                  _laserPoint = null;
-                });
-              }),
-              const SizedBox(height: 6),
-              _railBtn(p, Icons.pan_tool_alt_outlined, 'Palm Rejection', _palmRejection, () {
-                setState(() => _palmRejection = !_palmRejection);
-              }),
-              _railBtn(p, _streaming ? Icons.pause_rounded : Icons.play_arrow_rounded, 'Pause Stream', !_streaming, () {
-                setState(() => _streaming = !_streaming);
-              }),
-              _railBtn(p, Icons.keyboard_outlined, 'Keyboard', _showKeyboardBar, () {
-                setState(() => _showKeyboardBar = !_showKeyboardBar);
-              }),
-            ],
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _railBtn(p, Icons.edit_rounded, 'Pen', _mode == ScreenMode.annotate && _tool == AnnotationTool.pen, () {
+                  setState(() {
+                    _mode = ScreenMode.annotate;
+                    _tool = AnnotationTool.pen;
+                  });
+                }),
+                _railBtn(p, Icons.border_color_outlined, 'Highlighter', _mode == ScreenMode.annotate && _tool == AnnotationTool.highlighter, () {
+                  setState(() {
+                    _mode = ScreenMode.annotate;
+                    _tool = AnnotationTool.highlighter;
+                  });
+                }),
+                _railBtn(p, Icons.flare_rounded, 'Laser Pointer', _mode == ScreenMode.annotate && _tool == AnnotationTool.laser, () {
+                  setState(() {
+                    _mode = ScreenMode.annotate;
+                    _tool = AnnotationTool.laser;
+                  });
+                }),
+                _railBtn(p, Icons.auto_fix_off_outlined, 'Eraser', _mode == ScreenMode.annotate && _tool == AnnotationTool.eraser, () {
+                  setState(() {
+                    _mode = ScreenMode.annotate;
+                    _tool = AnnotationTool.eraser;
+                  });
+                }),
+                if (_mode == ScreenMode.annotate) ...[
+                  const SizedBox(height: 4),
+                  ..._inkPalette.map((col) {
+                    final sel = _inkColor == col;
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: InkWell(
+                        onTap: () {
+                          widget.conn.triggerHaptic();
+                          setState(() => _inkColor = col);
+                        },
+                        borderRadius: BorderRadius.circular(99),
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: col,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: sel ? p.accent : p.border,
+                              width: sel ? 2.4 : 1.0,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 4),
+                ],
+                _railBtn(p, Icons.undo_rounded, 'Undo Stroke', false, () {
+                  if (_strokes.isNotEmpty) {
+                    setState(() => _strokes.removeLast());
+                  }
+                }),
+                _railBtn(p, Icons.delete_sweep_outlined, 'Clear Drawings', false, () {
+                  setState(() {
+                    _strokes.clear();
+                    _activeStroke = null;
+                    _laserPoint = null;
+                  });
+                }),
+                const SizedBox(height: 6),
+                _railBtn(p, Icons.pan_tool_alt_outlined, 'Palm Rejection', _palmRejection, () {
+                  setState(() => _palmRejection = !_palmRejection);
+                }),
+                _railBtn(p, _streaming ? Icons.pause_rounded : Icons.play_arrow_rounded, 'Pause Stream', !_streaming, () {
+                  setState(() => _streaming = !_streaming);
+                }),
+                _railBtn(p, Icons.keyboard_outlined, 'Keyboard', _showKeyboardBar, () {
+                  setState(() => _showKeyboardBar = !_showKeyboardBar);
+                }),
+              ],
+            ),
           ),
         ),
       ],
@@ -496,7 +548,7 @@ class _ScreenTabViewState extends State<ScreenTabView> {
         message: tip,
         child: InkWell(
           onTap: () {
-            HapticFeedback.selectionClick();
+            widget.conn.triggerHaptic();
             onTap();
           },
           borderRadius: BorderRadius.circular(10),
@@ -521,7 +573,7 @@ class _ScreenTabViewState extends State<ScreenTabView> {
         Expanded(
           child: GestureDetector(
             onTap: () {
-              HapticFeedback.lightImpact();
+              widget.conn.triggerHaptic();
               widget.conn.sendTrackpadEvent({'action': 'click', 'button': 'left'});
             },
             onScaleUpdate: (details) {
@@ -561,7 +613,7 @@ class _ScreenTabViewState extends State<ScreenTabView> {
             Expanded(
               child: OutlinedButton(
                 onPressed: () {
-                  HapticFeedback.lightImpact();
+                  widget.conn.triggerHaptic();
                   widget.conn.sendTrackpadEvent({'action': 'click', 'button': 'left'});
                 },
                 style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
@@ -572,7 +624,7 @@ class _ScreenTabViewState extends State<ScreenTabView> {
             Expanded(
               child: OutlinedButton(
                 onPressed: () {
-                  HapticFeedback.lightImpact();
+                  widget.conn.triggerHaptic();
                   setState(() => _dragLock = !_dragLock);
                   widget.conn.sendTrackpadEvent({'action': _dragLock ? 'down' : 'up'});
                 },
@@ -587,7 +639,7 @@ class _ScreenTabViewState extends State<ScreenTabView> {
             Expanded(
               child: OutlinedButton(
                 onPressed: () {
-                  HapticFeedback.lightImpact();
+                  widget.conn.triggerHaptic();
                   widget.conn.sendTrackpadEvent({'action': 'click', 'button': 'right'});
                 },
                 style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),

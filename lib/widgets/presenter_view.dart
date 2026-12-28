@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
@@ -47,9 +46,11 @@ class _PresenterRemoteViewState extends State<PresenterRemoteView> {
   }
 
   void _send(String action, {int delta = 0}) {
-    HapticFeedback.mediumImpact();
+    widget.conn.triggerHaptic(heavy: true);
     widget.conn.presenterAction(action);
-    if (delta != 0) {
+    if (action == 'start') {
+      setState(() => _slideCounter = 1);
+    } else if (delta != 0) {
       setState(() => _slideCounter = (_slideCounter + delta).clamp(1, 999));
     }
   }
