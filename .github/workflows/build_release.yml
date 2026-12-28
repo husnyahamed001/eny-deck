@@ -33,10 +33,12 @@ jobs:
           fi
           if [ -f android/app/build.gradle.kts ]; then
             sed -i -E 's/compileSdk\s*=\s*[^ \t\r\n]+/compileSdk = 36/g' android/app/build.gradle.kts
-            sed -i -E 's/minSdk\s*=\s*flutter\.minSdkVersion/minSdk = 23/g' android/app/build.gradle.kts
+            sed -i -E 's/minSdk\s*=\s*[^ \t\r\n]+/minSdk = 23/g' android/app/build.gradle.kts
+            grep -E 'compileSdk|minSdk' android/app/build.gradle.kts || true
           elif [ -f android/app/build.gradle ]; then
             sed -i -E 's/compileSdk(Version)?[[:space:]]+[^ \t\r\n]+/compileSdk 36/g' android/app/build.gradle
-            sed -i -E 's/minSdk(Version)?[[:space:]]+flutter\.minSdkVersion/minSdk 23/g' android/app/build.gradle
+            sed -i -E 's/minSdk(Version)?[[:space:]]+[^ \t\r\n]+/minSdk 23/g' android/app/build.gradle
+            grep -E 'compileSdk|minSdk' android/app/build.gradle || true
           fi
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos lib
@@ -60,7 +62,7 @@ jobs:
             cp ios/Runner/Info.plist /tmp/eny_Info.plist
             cp ios/Podfile /tmp/eny_Podfile
             flutter create --platforms=ios --org com.eny --project-name eny_deck .
-            cp /tmp/eny_Info.plist ios/Runner/Info.plist
+            python3 -c "import plistlib; b=plistlib.load(open('ios/Runner/Info.plist','rb')); c=plistlib.load(open('/tmp/eny_Info.plist','rb')); b.update(c); plistlib.dump(b, open('ios/Runner/Info.plist','wb'))"
             cp /tmp/eny_Podfile ios/Podfile
             rm -rf test/widget_test.dart
             sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' ios/Runner.xcodeproj/project.pbxproj
