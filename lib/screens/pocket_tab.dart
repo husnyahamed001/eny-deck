@@ -26,22 +26,26 @@ class PocketTabView extends StatefulWidget {
 class _PocketTabViewState extends State<PocketTabView> {
   final _noteCtrl = TextEditingController();
   final _alertCtrl = TextEditingController();
-  bool _noteSyncedOnce = false;
+  String _lastSyncedNote = '';
 
   @override
   void initState() {
     super.initState();
-    _refreshAll();
+    _refreshAll(forceNoteSync: true);
   }
 
-  Future<void> _refreshAll() async {
+  Future<void> _refreshAll({bool forceNoteSync = false}) async {
     await Future.wait([
       widget.conn.refreshPocketState(),
       widget.conn.refreshNotifications(),
     ]);
-    if (mounted && !_noteSyncedOnce && widget.conn.pocketNote.isNotEmpty) {
-      _noteCtrl.text = widget.conn.pocketNote;
-      _noteSyncedOnce = true;
+    if (!mounted) return;
+    final remoteNote = widget.conn.pocketNote;
+    if (forceNoteSync || _noteCtrl.text == _lastSyncedNote) {
+      if (remoteNote.isNotEmpty || forceNoteSync) {
+        _noteCtrl.text = remoteNote;
+        _lastSyncedNote = remoteNote;
+      }
     }
   }
 
@@ -53,7 +57,7 @@ class _PocketTabViewState extends State<PocketTabView> {
   }
 
   Future<void> _pushClipboard() async {
-    HapticFeedback.mediumImpact();
+    widget.conn.triggerHaptic(heavy: true);
     final data = await Clipboard.getData('text/plain');
     final txt = (data?.text ?? '').trim();
     if (txt.isEmpty) {
@@ -71,15 +75,32 @@ class _PocketTabViewState extends State<PocketTabView> {
   }
 
   Future<void> _pullClipboard() async {
-    HapticFeedback.lightImpact();
-    await widget.conn.refreshPocketState();
-    if (widget.conn.clipboardHistory.isEmpty) return;
+    widget.conn.triggerHaptic();
+    await widget.conn.refreshPocketState(pollClipboard: true);
+    if (widget.conn.clipboardHistory.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Laptop clipboard is empty'), duration: Duration(seconds: 2)),
+      );
+      return;
+    }
     final latest = (widget.conn.clipboardHistory.first['text'] ?? '').toString();
     if (latest.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: latest));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Pulled latest laptop clip to this device'), duration: Duration(seconds: 2)),
+    );
+  }
+
+  void _sendAlert() {
+    final txt = _alertCtrl.text.trim();
+    if (txt.isEmpty) return;
+    widget.conn.triggerHaptic();
+    widget.conn.sendNotificationToLaptop(title: txt);
+    _alertCtrl.clear();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Alert sent to laptop island'), duration: Duration(seconds: 2)),
     );
   }
 
@@ -161,7 +182,11 @@ class _PocketTabViewState extends State<PocketTabView> {
                         visualDensity: VisualDensity.compact,
                         onPressed: () async {
                           await Clipboard.setData(ClipboardData(text: text));
-                          HapticFeedback.selectionClick();
+                          c.triggerHaptic();
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Copied to device clipboard'), duration: Duration(milliseconds: 1400)),
+                          );
                         },
                         icon: Icon(Icons.copy_rounded, size: 15, color: p.textMuted),
                       ),
@@ -207,20 +232,42 @@ class _PocketTabViewState extends State<PocketTabView> {
               runSpacing: 8,
               children: c.pocketFiles.map((f) {
                 final name = (f['name'] ?? f['path'] ?? 'File').toString();
-                return Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: p.subtleBg,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: p.border),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.insert_drive_file_outlined, size: 15, color: p.accent),
-                      const SizedBox(width: 6),
-                      Text(name, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
-                    ],
+                final path = (f['path'] ?? '').toString();
+                return InkWell(
+                  onTap: () async {
+                    c.triggerHaptic();
+                    final url = await c.sharePocketFile(path);
+                    if (!mounted) return;
+                    if (url != null) {
+                      await Clipboard.setData(ClipboardData(text: url));
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Download link copied for $name'), duration: const Duration(seconds: 2)),
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Could not create LAN share link'), duration: Duration(seconds: 2)),
+                      );
+                    }
+                  },
+                  borderRadius: BorderRadius.circular(11),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: p.subtleBg,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.insert_drive_file_outlined, size: 15, color: p.accent),
+                        const SizedBox(width: 6),
+                        Text(name, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                        const SizedBox(width: 5),
+                        Icon(Icons.link_rounded, size: 13, color: p.textMuted),
+                      ],
+                    ),
                   ),
                 );
               }).toList(),
@@ -243,7 +290,8 @@ class _PocketTabViewState extends State<PocketTabView> {
             alignment: Alignment.centerRight,
             child: OutlinedButton.icon(
               onPressed: () async {
-                HapticFeedback.lightImpact();
+                c.triggerHaptic();
+                _lastSyncedNote = _noteCtrl.text;
                 await c.savePocketNote(_noteCtrl.text);
                 if (!mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -373,6 +421,7 @@ class _PocketTabViewState extends State<PocketTabView> {
                 child: TextField(
                   controller: _alertCtrl,
                   style: TextStyle(color: p.textPrimary, fontSize: 12),
+                  onSubmitted: (_) => _sendAlert(),
                   decoration: InputDecoration(
                     isDense: true,
                     hintText: 'Send quick alert to laptop island...',
@@ -385,12 +434,7 @@ class _PocketTabViewState extends State<PocketTabView> {
               ),
               const SizedBox(width: 6),
               FilledButton(
-                onPressed: () {
-                  final txt = _alertCtrl.text.trim();
-                  if (txt.isEmpty) return;
-                  c.sendNotificationToLaptop(title: txt);
-                  _alertCtrl.clear();
-                },
+                onPressed: _sendAlert,
                 style: FilledButton.styleFrom(backgroundColor: p.accent, foregroundColor: Colors.black),
                 child: const Text('Send'),
               ),
@@ -451,7 +495,7 @@ class _PocketTabViewState extends State<PocketTabView> {
           ),
           OutlinedButton.icon(
             onPressed: () {
-              HapticFeedback.mediumImpact();
+              c.triggerHaptic(heavy: true);
               c.pingLaptop();
             },
             icon: Icon(Icons.notifications_active_outlined, size: 15, color: p.accent),
@@ -460,7 +504,7 @@ class _PocketTabViewState extends State<PocketTabView> {
           const SizedBox(width: 6),
           FilledButton.icon(
             onPressed: () async {
-              HapticFeedback.mediumImpact();
+              c.triggerHaptic(heavy: true);
               final ok = await c.sendWakeOnLan();
               if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(

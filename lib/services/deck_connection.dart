@@ -633,7 +633,10 @@ class DeckConnectionService extends ChangeNotifier {
     sendCommand({'type': 'presenter', 'action': action});
   }
 
-  Future<void> refreshPocketState() async {
+  Future<void> refreshPocketState({bool pollClipboard = true}) async {
+    if (pollClipboard) {
+      await _httpJson('/api/pocket/clipboard/poll');
+    }
     final res = await _httpJson('/api/pocket/state');
     if (res == null) return;
     if (res['clipboard'] is List) {
@@ -650,19 +653,33 @@ class DeckConnectionService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<String?> sharePocketFile(String filePath) async {
+    if (filePath.isEmpty) return null;
+    final res = await _httpJson('/api/pocket/share', method: 'POST', body: {'paths': [filePath]});
+    if (res == null) return null;
+    final url = (res['url'] ?? '').toString().trim();
+    if (url.isNotEmpty) return url;
+    final token = (res['token'] ?? '').toString().trim();
+    final host = activeHost;
+    if (token.isNotEmpty && host != null) {
+      return '${host.baseUrl(usbDirect: usbDirect)}/api/pocket/dl/$token';
+    }
+    return null;
+  }
+
   Future<void> pushClipboardToLaptop(String text) async {
     await _httpJson('/api/pocket/clipboard/copy', method: 'POST', body: {'text': text});
-    await refreshPocketState();
+    await refreshPocketState(pollClipboard: false);
   }
 
   Future<void> pinClipboardItem(String id) async {
     await _httpJson('/api/pocket/clipboard/pin', method: 'POST', body: {'id': id});
-    await refreshPocketState();
+    await refreshPocketState(pollClipboard: false);
   }
 
   Future<void> deleteClipboardItem(String id) async {
     await _httpJson('/api/pocket/clipboard/delete', method: 'POST', body: {'id': id});
-    await refreshPocketState();
+    await refreshPocketState(pollClipboard: false);
   }
 
   Future<void> savePocketNote(String text) async {
@@ -684,8 +701,16 @@ class DeckConnectionService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void sendNotificationToLaptop({required String title, String body = ''}) {
-    sendCommand({'type': 'notification', 'app': _deviceDisplayName, 'title': title, 'body': body});
+  Future<void> sendNotificationToLaptop({required String title, String body = ''}) async {
+    if (connState == DeckConnState.connected) {
+      sendCommand({'type': 'notification', 'app': _deviceDisplayName, 'title': title, 'body': body});
+    } else {
+      await _httpJson(
+        '/api/deck/notifications',
+        method: 'POST',
+        body: {'source': 'device', 'app': _deviceDisplayName, 'title': title, 'body': body},
+      );
+    }
     Future.delayed(const Duration(milliseconds: 300), refreshNotifications);
   }
 
@@ -708,6 +733,14 @@ class DeckConnectionService extends ChangeNotifier {
       sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
       sock.broadcastEnabled = true;
       sock.send(packet, InternetAddress('255.255.255.255'), 9);
+      sock.send(packet, InternetAddress('255.255.255.255'), 7);
+      // Also send to directed /24 subnet broadcast if host is an IPv4 address.
+      final hostIp = activeHost?.host.trim() ?? '';
+      final parts = hostIp.split('.');
+      if (parts.length == 4 && parts.every((p) => int.tryParse(p) != null)) {
+        final subnetBcast = InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255');
+        sock.send(packet, subnetBcast, 9);
+      }
       return true;
     } catch (_) {
       return false;
