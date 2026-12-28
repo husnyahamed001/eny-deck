@@ -5,6 +5,10 @@ on:
   push:
     branches: [ main ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-android:
     name: Build Android Tablet APK
@@ -39,6 +43,11 @@ jobs:
             sed -i -E 's/compileSdk(Version)?[[:space:]]+[^ \t\r\n]+/compileSdk 36/g' android/app/build.gradle
             sed -i -E 's/minSdk(Version)?[[:space:]]+[^ \t\r\n]+/minSdk 23/g' android/app/build.gradle
             grep -E 'compileSdk|minSdk' android/app/build.gradle || true
+          fi
+          if [ -f android/build.gradle.kts ]; then
+            printf '\nsubprojects {\n    val proj = this\n    plugins.withId("com.android.library") {\n        val fixSdk = {\n            proj.extensions.configure<com.android.build.gradle.LibraryExtension>("android") {\n                compileSdk = 36\n            }\n        }\n        if (proj.state.executed) fixSdk() else proj.afterEvaluate { fixSdk() }\n    }\n}\n' >> android/build.gradle.kts
+          elif [ -f android/build.gradle ]; then
+            printf '\nsubprojects {\n    plugins.withId("com.android.library") {\n        afterEvaluate {\n            android {\n                compileSdk 36\n            }\n        }\n    }\n}\n' >> android/build.gradle
           fi
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos lib
