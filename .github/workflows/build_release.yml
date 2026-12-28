@@ -6,12 +6,12 @@ on:
       target:
         description: 'Build target'
         required: true
-        default: 'ios'
+        default: 'both'
         type: choice
         options:
-          - ios
-          - android
           - both
+          - android
+          - ios
   push:
     branches: [ main ]
 
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   build-android:
     name: Build Android Tablet APK
-    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'android' || inputs.target == 'both')
+    if: github.event_name == 'push' || inputs.target == 'android' || inputs.target == 'both'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

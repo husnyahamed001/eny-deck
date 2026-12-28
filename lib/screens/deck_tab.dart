@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
@@ -111,7 +110,7 @@ class _DeckTabViewState extends State<DeckTabView> {
             value: brVal,
             onChanged: (v) => setState(() => _dragBrightness = v),
             onChangeEnd: (v) {
-              HapticFeedback.selectionClick();
+              c.triggerHaptic();
               c.setBrightness(v.round());
               setState(() => _dragBrightness = null);
             },
@@ -124,7 +123,7 @@ class _DeckTabViewState extends State<DeckTabView> {
             value: volVal,
             onChanged: (v) => setState(() => _dragVolume = v),
             onChangeEnd: (v) {
-              HapticFeedback.selectionClick();
+              c.triggerHaptic();
               c.setVolume(v.round());
               setState(() => _dragVolume = null);
             },
@@ -228,7 +227,7 @@ class _DeckTabViewState extends State<DeckTabView> {
             children: [
               IconButton(
                 onPressed: () {
-                  HapticFeedback.lightImpact();
+                  c.triggerHaptic();
                   c.mediaAction('prev');
                 },
                 icon: Icon(Icons.skip_previous_rounded, color: p.textPrimary),
@@ -236,7 +235,7 @@ class _DeckTabViewState extends State<DeckTabView> {
               const SizedBox(width: 8),
               FilledButton(
                 onPressed: () {
-                  HapticFeedback.lightImpact();
+                  c.triggerHaptic();
                   c.mediaAction('play_pause');
                 },
                 style: FilledButton.styleFrom(
@@ -250,7 +249,7 @@ class _DeckTabViewState extends State<DeckTabView> {
               const SizedBox(width: 8),
               IconButton(
                 onPressed: () {
-                  HapticFeedback.lightImpact();
+                  c.triggerHaptic();
                   c.mediaAction('next');
                 },
                 icon: Icon(Icons.skip_next_rounded, color: p.textPrimary),

@@ -149,6 +149,15 @@ class DeckConnectionService extends ChangeNotifier {
     activeHostId = prefs.getString(_kActiveHostKey);
     notifyListeners();
 
+    if (!kIsWeb && Platform.isAndroid) {
+      _widgetChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onWidgetAction') {
+          final act = call.arguments?.toString();
+          _dispatchWidgetAction(act);
+        }
+      });
+    }
+
     if (activeHost != null) {
       connect(activeHost!);
     }
@@ -783,14 +792,18 @@ class DeckConnectionService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _dispatchWidgetAction(String? act) {
+    if (act == 'lock') powerAction('lock');
+    if (act == 'mic_mute') toggleDesktop('mic_mute');
+    if (act == 'awake') toggleDesktop('awake');
+    if (act == 'ping_laptop') pingLaptop();
+  }
+
   Future<void> _consumePendingWidgetAction() async {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
       final act = await _widgetChannel.invokeMethod<String>('consumePendingAction');
-      if (act == 'lock') powerAction('lock');
-      if (act == 'mic_mute') toggleDesktop('mic_mute');
-      if (act == 'awake') toggleDesktop('awake');
-      if (act == 'ping_laptop') pingLaptop();
+      _dispatchWidgetAction(act);
     } catch (_) {}
   }
 

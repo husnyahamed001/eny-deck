@@ -14,18 +14,29 @@ class MainActivity : FlutterActivity() {
     }
 
     private var pendingAction: String? = null
+    private var widgetChannel: MethodChannel? = null
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingAction = intent.getStringExtra(EXTRA_ACTION)
+        val act = intent.getStringExtra(EXTRA_ACTION)
+        if (!act.isNullOrEmpty() && act != "open") {
+            val ch = widgetChannel
+            if (ch != null) {
+                ch.invokeMethod("onWidgetAction", act)
+            } else {
+                pendingAction = act
+            }
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         pendingAction = intent?.getStringExtra(EXTRA_ACTION)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        widgetChannel = channel
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "updateWidget" -> {
                     val host = call.argument<String>("host") ?: "eNY Deck"
