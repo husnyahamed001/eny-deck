@@ -1,0 +1,38 @@
+workflows:
+  ios-unsigned-ipa:
+    name: Build eNY Deck iOS Unsigned IPA
+    max_build_duration: 45
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Scaffold iOS Xcode project preserving custom Info.plist & Podfile
+        script: |
+          if [ ! -d ios/Runner.xcodeproj ]; then
+            cp ios/Runner/Info.plist /tmp/eny_Info.plist
+            cp ios/Podfile /tmp/eny_Podfile
+            flutter create --platforms=ios --org com.eny --project-name eny_deck .
+            python3 -c "import plistlib; b=plistlib.load(open('ios/Runner/Info.plist','rb')); c=plistlib.load(open('/tmp/eny_Info.plist','rb')); b.update(c); plistlib.dump(b, open('ios/Runner/Info.plist','wb'))"
+            cp /tmp/eny_Podfile ios/Podfile
+            rm -rf test/widget_test.dart
+            sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' ios/Runner.xcodeproj/project.pbxproj
+          fi
+      - name: Get Flutter packages
+        script: |
+          flutter pub get
+      - name: Install CocoaPods dependencies
+        script: |
+          cd ios
+          pod install --repo-update
+      - name: Build unsigned iOS release
+        script: |
+          flutter build ios --release --no-codesign
+      - name: Package unsigned IPA
+        script: |
+          mkdir -p build/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ipa/Payload/
+          cd build/ipa && zip -r -9 eNY-Deck-iOS-unsigned.ipa Payload
+    artifacts:
+      - build/ipa/eNY-Deck-iOS-unsigned.ipa
