@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan the eNY island QR code to pair with your Windows laptop.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Use your iPhone microphone as a wireless PC mic with eNY island.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Discover and connect to eNY island on your local Wi-Fi network.</string>
 	<key>NSAppTransportSecurity</key>

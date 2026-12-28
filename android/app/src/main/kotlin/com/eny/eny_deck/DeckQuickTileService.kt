@@ -1,13 +1,13 @@
 package com.eny.eny_deck
 
+import android.annotation.TargetApi
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import androidx.annotation.RequiresApi
 
-@RequiresApi(Build.VERSION_CODES.N)
+@TargetApi(Build.VERSION_CODES.N)
 class DeckQuickTileService : TileService() {
 
     override fun onStartListening() {

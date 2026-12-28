@@ -32,12 +32,11 @@ jobs:
             rm -rf test/widget_test.dart
           fi
           if [ -f android/app/build.gradle.kts ]; then
-            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
-            sed -i 's/compileSdk = 34/compileSdk = 36/' android/app/build.gradle.kts
-            sed -i 's/compileSdk = 35/compileSdk = 36/' android/app/build.gradle.kts
+            sed -i -E 's/compileSdk\s*=\s*[^ \t\r\n]+/compileSdk = 36/g' android/app/build.gradle.kts
+            sed -i -E 's/minSdk\s*=\s*flutter\.minSdkVersion/minSdk = 23/g' android/app/build.gradle.kts
           elif [ -f android/app/build.gradle ]; then
-            sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 36/' android/app/build.gradle
-            sed -i 's/compileSdk flutter.compileSdkVersion/compileSdk 36/' android/app/build.gradle
+            sed -i -E 's/compileSdk(Version)?[[:space:]]+[^ \t\r\n]+/compileSdk 36/g' android/app/build.gradle
+            sed -i -E 's/minSdk(Version)?[[:space:]]+flutter\.minSdkVersion/minSdk 23/g' android/app/build.gradle
           fi
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos lib
@@ -55,24 +54,22 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-      - name: Scaffold iOS Xcode project preserving custom Info.plist
+      - name: Scaffold iOS Xcode project preserving custom Info.plist & Podfile
         run: |
           if [ ! -d ios/Runner.xcodeproj ]; then
             cp ios/Runner/Info.plist /tmp/eny_Info.plist
+            cp ios/Podfile /tmp/eny_Podfile
             flutter create --platforms=ios --org com.eny --project-name eny_deck .
             cp /tmp/eny_Info.plist ios/Runner/Info.plist
+            cp /tmp/eny_Podfile ios/Podfile
             rm -rf test/widget_test.dart
+            sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' ios/Runner.xcodeproj/project.pbxproj
           fi
       - run: flutter pub get
-      - name: Set iOS 15.0 deployment target in Podfile & install pods
+      - name: Install CocoaPods dependencies
         run: |
-          if [ -f ios/Podfile ]; then
-            sed -i '' "s/^# *platform :ios.*/platform :ios, '15.0'/" ios/Podfile
-            grep -q "^platform :ios" ios/Podfile || sed -i '' "1i\\
-          platform :ios, '15.0'
-          " ios/Podfile
-            cd ios && pod install --repo-update
-          fi
+          cd ios
+          pod install --repo-update
       - run: flutter build ios --release --no-codesign
       - name: Package unsigned IPA
         run: |
