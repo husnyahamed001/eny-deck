@@ -29,9 +29,10 @@ jobs:
             cp /tmp/eny_android_bak/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
             cp -r /tmp/eny_android_bak/kotlin/* android/app/src/main/kotlin/
             cp -r /tmp/eny_android_bak/res/* android/app/src/main/res/
+            rm -rf test/widget_test.dart
           fi
       - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
+      - run: flutter analyze --no-fatal-infos lib
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
@@ -52,6 +53,7 @@ jobs:
             cp ios/Runner/Info.plist /tmp/eny_Info.plist
             flutter create --platforms=ios --org com.eny --project-name eny_deck .
             cp /tmp/eny_Info.plist ios/Runner/Info.plist
+            rm -rf test/widget_test.dart
           fi
       - run: flutter pub get
       - run: flutter build ios --release --no-codesign

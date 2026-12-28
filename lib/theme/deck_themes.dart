@@ -34,6 +34,9 @@ class DeckPalette {
   final Color warn;
   final Color danger;
 
+  Color get surfaceGlass => cardBg;
+  Color get surfaceSolid => windowBg.withAlpha(250);
+
   const DeckPalette({
     required this.id,
     required this.brightness,
