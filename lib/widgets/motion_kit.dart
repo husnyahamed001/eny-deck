@@ -1201,3 +1201,393 @@ class MotionToastStack extends StatelessWidget {
     );
   }
 }
+
+/// #11 Dark Mode / Theme Radial Wipe — circular expanding reveal from tap origin on theme change.
+class ThemeWipeOverlay extends StatefulWidget {
+  final Object themeKey;
+  final Offset? origin;
+  final Color flashColor;
+  final bool reduceMotion;
+  final Widget child;
+
+  const ThemeWipeOverlay({
+    super.key,
+    required this.themeKey,
+    required this.flashColor,
+    required this.child,
+    this.origin,
+    this.reduceMotion = false,
+  });
+
+  @override
+  State<ThemeWipeOverlay> createState() => _ThemeWipeOverlayState();
+}
+
+class _ThemeWipeOverlayState extends State<ThemeWipeOverlay> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 460));
+  }
+
+  @override
+  void didUpdateWidget(covariant ThemeWipeOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.themeKey != widget.themeKey && !widget.reduceMotion) {
+      _ctrl.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.child,
+        if (!widget.reduceMotion)
+          AnimatedBuilder(
+            animation: _ctrl,
+            builder: (context, _) {
+              if (!_ctrl.isAnimating) return const SizedBox.shrink();
+              final t = MotionCurves.snappy.transform(_ctrl.value);
+              return IgnorePointer(
+                child: CustomPaint(
+                  painter: _RadialWipePainter(
+                    progress: t,
+                    origin: widget.origin,
+                    color: widget.flashColor,
+                  ),
+                ),
+              );
+            },
+          ),
+      ],
+    );
+  }
+}
+
+class _RadialWipePainter extends CustomPainter {
+  final double progress;
+  final Offset? origin;
+  final Color color;
+
+  _RadialWipePainter({required this.progress, required this.origin, required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = origin ?? Offset(size.width * 0.88, 28);
+    final maxR = math.sqrt(size.width * size.width + size.height * size.height);
+    final r = maxR * progress;
+    final alpha = ((1.0 - progress) * 0.28).clamp(0.0, 0.28);
+    final fillPaint = Paint()..color = color.withValues(alpha: alpha);
+    final ringPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..color = color.withValues(alpha: ((1.0 - progress) * 0.65).clamp(0.0, 0.65));
+    canvas.drawCircle(center, r, fillPaint);
+    canvas.drawCircle(center, r, ringPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadialWipePainter old) =>
+      old.progress != progress || old.origin != origin || old.color != color;
+}
+
+/// #15 Avatar Fan-Out — overlapping device/host badges that fan out smoothly on tap.
+class AvatarFanOutItem {
+  final IconData icon;
+  final Color color;
+  final String tooltip;
+
+  const AvatarFanOutItem({required this.icon, required this.color, required this.tooltip});
+}
+
+class AvatarFanOutStack extends StatefulWidget {
+  final List<AvatarFanOutItem> items;
+  final bool reduceMotion;
+  final VoidCallback? onTapExpanded;
+
+  const AvatarFanOutStack({
+    super.key,
+    required this.items,
+    this.reduceMotion = false,
+    this.onTapExpanded,
+  });
+
+  @override
+  State<AvatarFanOutStack> createState() => _AvatarFanOutStackState();
+}
+
+class _AvatarFanOutStackState extends State<AvatarFanOutStack> {
+  bool _fanned = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.items.isEmpty) return const SizedBox.shrink();
+    final visible = widget.items.take(4).toList();
+    const double size = 24;
+    final double step = _fanned ? 27 : 14;
+    final double width = size + (visible.length - 1) * step;
+    final dur = widget.reduceMotion ? Duration.zero : const Duration(milliseconds: 280);
+
+    return GestureDetector(
+      onTap: () {
+        setState(() => _fanned = !_fanned);
+        if (_fanned && widget.onTapExpanded != null) {
+          widget.onTapExpanded!();
+        }
+      },
+      child: AnimatedContainer(
+        duration: dur,
+        curve: MotionCurves.spring,
+        width: width,
+        height: size,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: List.generate(visible.length, (i) {
+            final item = visible[i];
+            return AnimatedPositioned(
+              duration: dur,
+              curve: MotionCurves.spring,
+              left: i * step,
+              top: 0,
+              child: Tooltip(
+                message: item.tooltip,
+                child: Container(
+                  width: size,
+                  height: size,
+                  decoration: BoxDecoration(
+                    color: item.color.withValues(alpha: 0.22),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: item.color.withValues(alpha: 0.85), width: 1.4),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x33000000), blurRadius: 4, offset: Offset(0, 1)),
+                    ],
+                  ),
+                  child: Icon(item.icon, size: 12, color: item.color),
+                ),
+              ),
+            );
+          }),
+        ),
+      ),
+    );
+  }
+}
+
+/// #4 Menu from the Button — anchored spring-scaling popover menu emerging from its trigger.
+class SpringPopoverAction {
+  final IconData icon;
+  final String label;
+  final Color? color;
+  final VoidCallback onTap;
+
+  const SpringPopoverAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.color,
+  });
+}
+
+class SpringPopoverMenuButton extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final Color surfaceColor;
+  final Color borderColor;
+  final Color textColor;
+  final String tooltip;
+  final bool reduceMotion;
+  final List<SpringPopoverAction> actions;
+
+  const SpringPopoverMenuButton({
+    super.key,
+    required this.icon,
+    required this.iconColor,
+    required this.surfaceColor,
+    required this.borderColor,
+    required this.textColor,
+    required this.tooltip,
+    required this.actions,
+    this.reduceMotion = false,
+  });
+
+  void _openMenu(BuildContext context) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    final pos = box.localToGlobal(Offset.zero);
+    final size = box.size;
+
+    showGeneralDialog(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Quick Actions',
+      barrierColor: Colors.transparent,
+      transitionDuration: reduceMotion ? Duration.zero : const Duration(milliseconds: 240),
+      pageBuilder: (ctx, _, __) => const SizedBox.shrink(),
+      transitionBuilder: (ctx, anim, _, __) {
+        final curved = reduceMotion ? 1.0 : MotionCurves.spring.transform(anim.value);
+        final opacity = anim.value.clamp(0.0, 1.0);
+        return Stack(
+          children: [
+            Positioned(
+              top: pos.dy + size.height + 6,
+              right: (MediaQuery.of(ctx).size.width - (pos.dx + size.width)).clamp(12.0, 400.0),
+              child: Opacity(
+                opacity: opacity,
+                child: Transform.scale(
+                  scale: 0.84 + 0.16 * curved,
+                  alignment: Alignment.topRight,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: Container(
+                      width: 210,
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      decoration: BoxDecoration(
+                        color: surfaceColor,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: borderColor),
+                        boxShadow: const [
+                          BoxShadow(color: Color(0x55000000), blurRadius: 20, offset: Offset(0, 8)),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: actions.map((a) {
+                          return InkWell(
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              a.onTap();
+                            },
+                            borderRadius: BorderRadius.circular(10),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              child: Row(
+                                children: [
+                                  Icon(a.icon, size: 16, color: a.color ?? iconColor),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      a.label,
+                                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: textColor),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: () => _openMenu(context),
+      icon: Icon(icon, size: 18, color: iconColor),
+    );
+  }
+}
+
+/// #23 Island Morph & Breathe — ambient breathing glow and spring size morphing pill.
+class BreathingIslandPill extends StatefulWidget {
+  final Widget child;
+  final Color glowColor;
+  final Color backgroundColor;
+  final Color borderColor;
+  final bool active;
+  final bool reduceMotion;
+  final VoidCallback? onTap;
+
+  const BreathingIslandPill({
+    super.key,
+    required this.child,
+    required this.glowColor,
+    required this.backgroundColor,
+    required this.borderColor,
+    this.active = false,
+    this.reduceMotion = false,
+    this.onTap,
+  });
+
+  @override
+  State<BreathingIslandPill> createState() => _BreathingIslandPillState();
+}
+
+class _BreathingIslandPillState extends State<BreathingIslandPill> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
+    if (widget.active && !widget.reduceMotion) _ctrl.repeat(reverse: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant BreathingIslandPill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !widget.reduceMotion) {
+      if (!_ctrl.isAnimating) _ctrl.repeat(reverse: true);
+    } else {
+      _ctrl.stop();
+      _ctrl.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (context, _) {
+        final glow = widget.active && !widget.reduceMotion ? (0.14 + 0.16 * _ctrl.value) : 0.0;
+        return InkWell(
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(99),
+          child: AnimatedSize(
+            duration: widget.reduceMotion ? Duration.zero : const Duration(milliseconds: 280),
+            curve: MotionCurves.spring,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: widget.backgroundColor,
+                borderRadius: BorderRadius.circular(99),
+                border: Border.all(
+                  color: widget.active ? widget.glowColor.withValues(alpha: 0.45) : widget.borderColor,
+                ),
+                boxShadow: glow > 0
+                    ? [BoxShadow(color: widget.glowColor.withValues(alpha: glow), blurRadius: 12, spreadRadius: 0.5)]
+                    : const [],
+              ),
+              child: widget.child,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

@@ -5,6 +5,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
 import '../widgets/macos_chrome.dart';
+import '../widgets/motion_kit.dart';
 import 'audio_tab.dart';
 import 'deck_tab.dart';
 import 'macros_tab.dart';
@@ -23,6 +24,7 @@ class DeckShell extends StatefulWidget {
 
 class _DeckShellState extends State<DeckShell> {
   int _activeTab = 0;
+  Offset? _themeWipeOrigin;
 
   @override
   void initState() {
@@ -70,9 +72,11 @@ class _DeckShellState extends State<DeckShell> {
     await _syncWakelock();
   }
 
-  void _cycleTheme() {
+  void _cycleTheme(Offset? origin) {
+    setState(() => _themeWipeOrigin = origin);
     const all = DeckThemeId.values;
     final idx = (all.indexOf(widget.conn.themeId) + 1) % all.length;
+    widget.conn.triggerHaptic();
     widget.conn.setTheme(all[idx]);
   }
 
@@ -93,57 +97,79 @@ class _DeckShellState extends State<DeckShell> {
         final palette = DeckPalette.of(widget.conn.themeId);
 
         return Scaffold(
-          body: AnimatedContainer(
-            duration: DeckMotion.springStandard,
-            curve: DeckMotion.smoothCurve,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: palette.bgGradient,
+          body: ThemeWipeOverlay(
+            themeKey: widget.conn.themeId,
+            origin: _themeWipeOrigin,
+            flashColor: palette.accent,
+            reduceMotion: widget.conn.reduceMotion,
+            child: AnimatedContainer(
+              duration: widget.conn.reduceMotion ? Duration.zero : DeckMotion.springStandard,
+              curve: DeckMotion.smoothCurve,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: palette.bgGradient,
+                ),
               ),
-            ),
-            child: SafeArea(
-              top: !widget.conn.fullscreenMode,
-              bottom: !widget.conn.fullscreenMode,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final isWide = constraints.maxWidth >= 840;
-                  final isCompact = widget.conn.compactMiniMode || constraints.maxWidth < 460;
+              child: SafeArea(
+                top: !widget.conn.fullscreenMode,
+                bottom: !widget.conn.fullscreenMode,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isWide = constraints.maxWidth >= 840;
+                    final isCompact = widget.conn.compactMiniMode || constraints.maxWidth < 460;
 
-                  return Column(
-                    children: [
-                      MacWindowTopBar(
-                        palette: palette,
-                        conn: widget.conn,
-                        activeTab: _activeTab,
-                        isWide: isWide,
-                        onTabChanged: (i) => setState(() => _activeTab = i),
-                        onClosePressed: () {
-                          widget.conn.disconnect();
-                          _openPairingSheet(palette);
-                        },
-                        onMiniPressed: widget.conn.toggleCompactMini,
-                        onFullscreenPressed: _toggleFullscreen,
-                        onOpenPairing: () => _openPairingSheet(palette),
-                        onCycleTheme: _cycleTheme,
-                      ),
-                      Expanded(
-                        child: AnimatedSwitcher(
-                          duration: DeckMotion.springFast,
-                          switchInCurve: DeckMotion.smoothCurve,
-                          child: _buildActivePage(palette, isWide: isWide, isCompact: isCompact),
-                        ),
-                      ),
-                      if (!isWide)
-                        AdaptiveBottomNav(
+                    return Column(
+                      children: [
+                        MacWindowTopBar(
                           palette: palette,
+                          conn: widget.conn,
                           activeTab: _activeTab,
-                          onTabChanged: (i) => setState(() => _activeTab = i),
+                          isWide: isWide,
+                          onTabChanged: (i) {
+                            widget.conn.triggerHaptic();
+                            setState(() => _activeTab = i);
+                          },
+                          onClosePressed: () {
+                            widget.conn.disconnect();
+                            _openPairingSheet(palette);
+                          },
+                          onMiniPressed: widget.conn.toggleCompactMini,
+                          onFullscreenPressed: _toggleFullscreen,
+                          onOpenPairing: () => _openPairingSheet(palette),
+                          onCycleTheme: _cycleTheme,
                         ),
-                    ],
-                  );
-                },
+                        Expanded(
+                          child: AnimatedSwitcher(
+                            duration: widget.conn.reduceMotion ? Duration.zero : const Duration(milliseconds: 260),
+                            switchInCurve: MotionCurves.snappy,
+                            switchOutCurve: Curves.easeIn,
+                            transitionBuilder: (child, anim) {
+                              if (widget.conn.reduceMotion) return child;
+                              final slide = Tween<Offset>(begin: const Offset(0, 0.025), end: Offset.zero).animate(anim);
+                              return FadeTransition(
+                                opacity: anim,
+                                child: SlideTransition(position: slide, child: child),
+                              );
+                            },
+                            child: _buildActivePage(palette, isWide: isWide, isCompact: isCompact),
+                          ),
+                        ),
+                        if (!isWide)
+                          AdaptiveBottomNav(
+                            palette: palette,
+                            activeTab: _activeTab,
+                            reduceMotion: widget.conn.reduceMotion,
+                            onTabChanged: (i) {
+                              widget.conn.triggerHaptic();
+                              setState(() => _activeTab = i);
+                            },
+                          ),
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
           ),
