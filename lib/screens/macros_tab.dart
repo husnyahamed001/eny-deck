@@ -5,6 +5,7 @@ import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
 import '../widgets/macro_editor_sheet.dart';
 import '../widgets/macos_chrome.dart';
+import '../widgets/motion_kit.dart';
 
 class MacrosTabView extends StatefulWidget {
   final DeckConnectionService conn;
@@ -94,6 +95,7 @@ class _MacrosTabViewState extends State<MacrosTabView> {
       builder: (_) => MacroEditorSheet(
         palette: widget.palette,
         initialTile: existing,
+        reduceMotion: widget.conn.reduceMotion,
         onHaptic: () => widget.conn.triggerHaptic(),
         onSave: (updated) {
           final ws = widget.conn.macros;
@@ -297,13 +299,22 @@ class _MacrosTabViewState extends State<MacrosTabView> {
                       ),
                     ),
                     if (pages.length > 1) ...[
-                      const SizedBox(width: 4),
-                      InkWell(
-                        onTap: () => _deleteFolderPage(activeProfile, currentPage),
-                        borderRadius: BorderRadius.circular(6),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(Icons.delete_outline_rounded, size: 14, color: p.danger),
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: 'Hold to delete folder',
+                        child: HoldToConfirmButton(
+                          fillColor: p.danger,
+                          borderRadius: BorderRadius.circular(8),
+                          reduceMotion: c.reduceMotion,
+                          onConfirmed: () => _deleteFolderPage(activeProfile, currentPage),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: p.danger.withValues(alpha: 0.4)),
+                            ),
+                            child: Icon(Icons.delete_outline_rounded, size: 14, color: p.danger),
+                          ),
                         ),
                       ),
                     ],
@@ -359,40 +370,56 @@ class _MacrosTabViewState extends State<MacrosTabView> {
               onPageChanged: (idx) => setState(() => _activePageIdx = idx),
               itemBuilder: (context, pageIdx) {
                 final page = pages[pageIdx];
-                if (page.tiles.isEmpty) {
-                  return Center(
-                    child: GlassCard(
-                      palette: p,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.grid_view_rounded, size: 32, color: p.accent),
-                          const SizedBox(height: 8),
-                          Text('Empty Macro Folder', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                          const SizedBox(height: 6),
-                          FilledButton.icon(
-                            onPressed: () => _openEditor(activeProfile, page, null),
-                            icon: const Icon(Icons.add_rounded, size: 16),
-                            label: const Text('Create First Macro'),
+                final pageBody = page.tiles.isEmpty
+                    ? Center(
+                        child: GlassCard(
+                          palette: p,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.grid_view_rounded, size: 32, color: p.accent),
+                              const SizedBox(height: 8),
+                              Text('Empty Macro Folder', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                              const SizedBox(height: 6),
+                              FilledButton.icon(
+                                onPressed: () => _openEditor(activeProfile, page, null),
+                                icon: const Icon(Icons.add_rounded, size: 16),
+                                label: const Text('Create First Macro'),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                    ),
-                  );
-                }
-                return GridView.builder(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: cols,
-                    crossAxisSpacing: 10,
-                    mainAxisSpacing: 10,
-                    childAspectRatio: widget.isWide ? 1.25 : 1.05,
-                  ),
-                  itemCount: page.tiles.length,
-                  itemBuilder: (context, idx) {
-                    final tile = page.tiles[idx];
-                    return _buildMacroTile(p, activeProfile, page, tile);
+                        ),
+                      )
+                    : GridView.builder(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: cols,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 10,
+                          childAspectRatio: widget.isWide ? 1.25 : 1.05,
+                        ),
+                        itemCount: page.tiles.length,
+                        itemBuilder: (context, idx) {
+                          final tile = page.tiles[idx];
+                          return _buildMacroTile(p, activeProfile, page, tile, idx);
+                        },
+                      );
+                if (c.reduceMotion) return pageBody;
+                return AnimatedBuilder(
+                  animation: _pageCtrl,
+                  builder: (context, child) {
+                    double dist = 0.0;
+                    if (_pageCtrl.hasClients && _pageCtrl.position.haveDimensions) {
+                      dist = ((_pageCtrl.page ?? safePageIdx.toDouble()) - pageIdx).abs().clamp(0.0, 1.0);
+                    }
+                    final scale = 1.0 - (dist * 0.07);
+                    final opacity = 1.0 - (dist * 0.28);
+                    return Opacity(
+                      opacity: opacity,
+                      child: Transform.scale(scale: scale, child: child),
+                    );
                   },
+                  child: pageBody,
                 );
               },
             ),
@@ -473,38 +500,41 @@ class _MacrosTabViewState extends State<MacrosTabView> {
     );
   }
 
-  Widget _buildMacroTile(DeckPalette p, MacroProfile profile, MacroPage page, MacroTile tile) {
+  void _reorderTile(MacroProfile profile, MacroPage page, int fromIdx, int toIdx) {
+    if (fromIdx == toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= page.tiles.length || toIdx >= page.tiles.length) return;
+    final ws = widget.conn.macros;
+    final nextProfiles = ws.profiles.map((pr) {
+      if (pr.id != profile.id) return pr;
+      final nextPages = pr.pages.map((pg) {
+        if (pg.id != page.id) return pg;
+        final list = List<MacroTile>.from(pg.tiles);
+        final moved = list.removeAt(fromIdx);
+        list.insert(toIdx, moved);
+        return pg.copyWith(tiles: list);
+      }).toList();
+      return pr.copyWith(pages: nextPages);
+    }).toList();
+    widget.conn.triggerHaptic();
+    widget.conn.updateMacros(ws.copyWith(profiles: nextProfiles));
+  }
+
+  Widget _buildMacroTile(DeckPalette p, MacroProfile profile, MacroPage page, MacroTile tile, int tileIdx) {
     final accent = macroColorFromHex(tile.color, p.accent);
     final flashing = _flashingTileId == tile.id;
+    final rm = widget.conn.reduceMotion;
 
-    return GestureDetector(
-      onTap: () {
-        if (_editMode) {
-          _openEditor(profile, page, tile);
-        } else {
-          _triggerTile(tile, tile.tap, 'Tap');
-        }
-      },
-      onDoubleTap: _editMode || tile.doubleTap.isEmpty
-          ? null
-          : () => _triggerTile(tile, tile.doubleTap, 'Double-Tap'),
-      onLongPress: _editMode
-          ? () => _openEditor(profile, page, tile)
-          : (tile.longPress.isNotEmpty
-              ? () => _triggerTile(tile, tile.longPress, 'Hold')
-              : () => _openEditor(profile, page, tile)),
-      child: AnimatedScale(
-        scale: flashing ? 0.94 : 1.0,
-        duration: const Duration(milliseconds: 140),
-        child: AnimatedContainer(
-          duration: DeckMotion.springFast,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: flashing ? accent.withValues(alpha: 0.25) : p.surfaceGlass,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: flashing || _editMode ? accent : p.border, width: flashing ? 1.6 : 1),
-          ),
-          child: Column(
+    final tileCard = AnimatedScale(
+      scale: flashing ? 0.94 : 1.0,
+      duration: rm ? Duration.zero : const Duration(milliseconds: 140),
+      child: AnimatedContainer(
+        duration: rm ? Duration.zero : DeckMotion.springFast,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: flashing ? accent.withValues(alpha: 0.25) : p.surfaceGlass,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: flashing || _editMode ? accent : p.border, width: flashing ? 1.6 : 1),
+        ),
+        child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Row(
@@ -555,7 +585,72 @@ class _MacrosTabViewState extends State<MacrosTabView> {
             ],
           ),
         ),
+      );
+
+    final interactiveTile = MagneticPress(
+      reduceMotion: rm,
+      child: GestureDetector(
+        onTap: () {
+          if (_editMode) {
+            _openEditor(profile, page, tile);
+          } else {
+            _triggerTile(tile, tile.tap, 'Tap');
+          }
+        },
+        onDoubleTap: _editMode || tile.doubleTap.isEmpty
+            ? null
+            : () => _triggerTile(tile, tile.doubleTap, 'Double-Tap'),
+        onLongPress: _editMode
+            ? null
+            : (tile.longPress.isNotEmpty
+                ? () => _triggerTile(tile, tile.longPress, 'Hold')
+                : () => _openEditor(profile, page, tile)),
+        child: tileCard,
       ),
+    );
+
+    if (!_editMode) {
+      return CascadeReveal(index: tileIdx, reduceMotion: rm, child: interactiveTile);
+    }
+
+    return DragTarget<int>(
+      onAcceptWithDetails: (details) => _reorderTile(profile, page, details.data, tileIdx),
+      builder: (context, candidateData, rejectedData) {
+        final hovering = candidateData.isNotEmpty;
+        return LongPressDraggable<int>(
+          data: tileIdx,
+          delay: const Duration(milliseconds: 180),
+          feedback: Material(
+            color: Colors.transparent,
+            child: Transform.rotate(
+              angle: rm ? 0.0 : 0.045,
+              child: Transform.scale(
+                scale: rm ? 1.0 : 1.06,
+                child: SizedBox(
+                  width: 132,
+                  height: 112,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: [
+                        BoxShadow(color: accent.withValues(alpha: 0.35), blurRadius: 22, offset: const Offset(0, 10)),
+                      ],
+                    ),
+                    child: tileCard,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          childWhenDragging: Opacity(opacity: 0.28, child: tileCard),
+          child: AnimatedScale(
+            scale: hovering && !rm ? 1.04 : 1.0,
+            duration: rm ? Duration.zero : const Duration(milliseconds: 180),
+            curve: MotionCurves.spring,
+            child: interactiveTile,
+          ),
+        );
+      },
     );
   }
 

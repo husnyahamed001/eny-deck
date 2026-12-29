@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/macro_models.dart';
 import '../theme/deck_themes.dart';
+import 'motion_kit.dart';
 
 class MacroEditorSheet extends StatefulWidget {
   final DeckPalette palette;
@@ -9,6 +10,7 @@ class MacroEditorSheet extends StatefulWidget {
   final ValueChanged<MacroTile> onSave;
   final VoidCallback? onDelete;
   final VoidCallback? onHaptic;
+  final bool reduceMotion;
 
   const MacroEditorSheet({
     super.key,
@@ -17,6 +19,7 @@ class MacroEditorSheet extends StatefulWidget {
     required this.onSave,
     this.onDelete,
     this.onHaptic,
+    this.reduceMotion = false,
   });
 
   @override
@@ -191,13 +194,29 @@ class _MacroEditorSheetState extends State<MacroEditorSheet> {
                 ),
                 const Spacer(),
                 if (widget.onDelete != null)
-                  IconButton(
-                    tooltip: 'Delete Macro',
-                    onPressed: () {
+                  HoldToConfirmButton(
+                    fillColor: p.danger,
+                    borderRadius: BorderRadius.circular(10),
+                    reduceMotion: widget.reduceMotion,
+                    onConfirmed: () {
                       widget.onDelete?.call();
-                      Navigator.of(context).pop();
+                      if (mounted) Navigator.of(context).pop();
                     },
-                    icon: Icon(Icons.delete_outline_rounded, color: p.danger),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: p.danger.withValues(alpha: 0.45)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.delete_outline_rounded, size: 15, color: p.danger),
+                          const SizedBox(width: 4),
+                          Text('Hold to Delete', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.danger)),
+                        ],
+                      ),
+                    ),
                   ),
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(),

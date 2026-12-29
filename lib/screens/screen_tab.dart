@@ -10,6 +10,7 @@ import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
 import '../widgets/annotation_canvas.dart';
 import '../widgets/macos_chrome.dart';
+import '../widgets/motion_kit.dart';
 import '../widgets/presenter_view.dart';
 
 enum ScreenMode { liveScreen, trackpad, sPenInk, annotate, presenter }
@@ -307,7 +308,12 @@ class _ScreenTabViewState extends State<ScreenTabView> {
                       borderRadius: BorderRadius.circular(99),
                       border: Border.all(color: p.border),
                     ),
-                    child: Text('$_fps FPS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.accent)),
+                    child: OdometerNumber(
+                      value: _fps,
+                      suffix: ' FPS',
+                      reduceMotion: widget.conn.reduceMotion,
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.accent),
+                    ),
                   ),
                 ],
               ),
@@ -315,11 +321,18 @@ class _ScreenTabViewState extends State<ScreenTabView> {
           ),
           const SizedBox(height: 10),
           Expanded(
-            child: _mode == ScreenMode.presenter
-                ? PresenterRemoteView(conn: widget.conn, palette: p)
-                : _mode == ScreenMode.trackpad
-                    ? _buildTrackpad(p)
-                    : _buildLiveCanvas(p),
+            child: AnimatedSwitcher(
+              duration: widget.conn.reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
+              switchInCurve: MotionCurves.snappy,
+              child: KeyedSubtree(
+                key: ValueKey(_mode),
+                child: _mode == ScreenMode.presenter
+                    ? PresenterRemoteView(conn: widget.conn, palette: p)
+                    : _mode == ScreenMode.trackpad
+                        ? _buildTrackpad(p)
+                        : _buildLiveCanvas(p),
+              ),
+            ),
           ),
           if (_showKeyboardBar) ...[
             const SizedBox(height: 8),
