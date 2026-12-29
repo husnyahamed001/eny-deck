@@ -5,6 +5,7 @@ import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
 import '../widgets/audio_studio_cards.dart';
 import '../widgets/macos_chrome.dart';
+import '../widgets/motion_kit.dart';
 
 class AudioMixerTabView extends StatefulWidget {
   final DeckConnectionService conn;
@@ -24,6 +25,7 @@ class AudioMixerTabView extends StatefulWidget {
 
 class _AudioMixerTabViewState extends State<AudioMixerTabView> {
   final Map<String, double> _dragging = {};
+  String _mixerFilter = '';
 
   @override
   void initState() {
@@ -60,27 +62,33 @@ class _AudioMixerTabViewState extends State<AudioMixerTabView> {
             ],
           ),
           const SizedBox(height: 8),
-          if (c.audioOutputs.isEmpty)
-            Text('Tap Refresh once connected to load Windows audio outputs.', style: TextStyle(fontSize: 12, color: p.textMuted))
-          else
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: c.audioOutputs.map((dev) {
-                final isDef = dev['is_default'] == true || dev['default'] == true;
-                final id = (dev['id'] ?? '').toString();
-                final name = (dev['name'] ?? 'Audio Device').toString();
-                return ChoiceChip(
-                  label: Text(name),
-                  selected: isDef,
-                  selectedColor: p.accentSoft,
-                  onSelected: (_) {
-                    c.triggerHaptic();
-                    c.setAudioOutput(id);
-                  },
-                );
-              }).toList(),
-            ),
+          SkeletonHandoff(
+            loading: c.connState == DeckConnState.connecting && c.audioOutputs.isEmpty,
+            height: 44,
+            baseColor: p.subtleBg,
+            highlightColor: p.accentSoft,
+            reduceMotion: c.reduceMotion,
+            child: c.audioOutputs.isEmpty
+                ? Text('Tap Refresh once connected to load Windows audio outputs.', style: TextStyle(fontSize: 12, color: p.textMuted))
+                : Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: c.audioOutputs.map((dev) {
+                      final isDef = dev['is_default'] == true || dev['default'] == true;
+                      final id = (dev['id'] ?? '').toString();
+                      final name = (dev['name'] ?? 'Audio Device').toString();
+                      return ChoiceChip(
+                        label: Text(name),
+                        selected: isDef,
+                        selectedColor: p.accentSoft,
+                        onSelected: (_) {
+                          c.triggerHaptic();
+                          c.setAudioOutput(id);
+                        },
+                      );
+                    }).toList(),
+                  ),
+          ),
         ],
       ),
     );
@@ -95,6 +103,17 @@ class _AudioMixerTabViewState extends State<AudioMixerTabView> {
               Icon(Icons.tune_rounded, size: 16, color: p.accent),
               const SizedBox(width: 7),
               Text('PER-APP VOLUME MIXER', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: p.textMuted)),
+              const Spacer(),
+              UnrollingSearchBar(
+                hintText: 'Filter apps...',
+                accent: p.accent,
+                surfaceColor: p.subtleBg,
+                borderColor: p.border,
+                textColor: p.textPrimary,
+                mutedColor: p.textMuted,
+                reduceMotion: c.reduceMotion,
+                onChanged: (q) => setState(() => _mixerFilter = q.trim().toLowerCase()),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -103,7 +122,11 @@ class _AudioMixerTabViewState extends State<AudioMixerTabView> {
                 style: TextStyle(fontSize: 12, color: p.textMuted))
           else
             Column(
-              children: c.audioSessions.map((s) {
+              children: c.audioSessions.where((s) {
+                if (_mixerFilter.isEmpty) return true;
+                final hay = '${s['display_name'] ?? ''} ${s['name'] ?? ''} ${s['app'] ?? ''}'.toLowerCase();
+                return hay.contains(_mixerFilter);
+              }).map((s) {
                 final appKey = (s['app'] ?? s['name'] ?? 'App').toString();
                 final label = (s['display_name'] ?? s['name'] ?? appKey).toString();
                 final muted = s['muted'] == true;
@@ -147,16 +170,33 @@ class _AudioMixerTabViewState extends State<AudioMixerTabView> {
                                       style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary),
                                     ),
                                   ),
-                                  Text(
-                                    muted ? 'Muted' : '${curVol.round()}%',
-                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textMuted),
-                                  ),
+                                  if (!muted && curVol > 0) ...[
+                                    LiveEqBars(
+                                      active: true,
+                                      color: p.accent,
+                                      barCount: 3,
+                                      height: 11,
+                                      reduceMotion: c.reduceMotion,
+                                    ),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  muted
+                                      ? Text('Muted', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.warn))
+                                      : OdometerNumber(
+                                          value: curVol,
+                                          suffix: '%',
+                                          reduceMotion: c.reduceMotion,
+                                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textMuted),
+                                        ),
                                 ],
                               ),
-                              Slider(
+                              const SizedBox(height: 6),
+                              LiquidSliderPill(
                                 value: curVol,
-                                min: 0,
-                                max: 100,
+                                accent: muted ? p.warn : p.accent,
+                                trackColor: p.cardBg,
+                                borderColor: p.border,
+                                reduceMotion: c.reduceMotion,
                                 onChanged: (v) => setState(() => _dragging[appKey] = v),
                                 onChangeEnd: (v) {
                                   c.triggerHaptic();

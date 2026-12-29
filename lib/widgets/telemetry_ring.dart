@@ -1,10 +1,14 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../theme/deck_themes.dart';
+import 'motion_kit.dart';
 
 class TelemetryRing extends StatelessWidget {
   final double progress; // 0.0 .. 1.0
   final String valueText;
+  final num? numericValue;
+  final String valueSuffix;
+  final bool reduceMotion;
   final String label;
   final String? subLabel;
   final Color color;
@@ -18,6 +22,9 @@ class TelemetryRing extends StatelessWidget {
     required this.label,
     required this.color,
     required this.palette,
+    this.numericValue,
+    this.valueSuffix = '%',
+    this.reduceMotion = false,
     this.subLabel,
     this.size = 78,
   });
@@ -30,9 +37,15 @@ class TelemetryRing extends StatelessWidget {
       children: [
         TweenAnimationBuilder<double>(
           tween: Tween<double>(end: clamped),
-          duration: DeckMotion.springStandard,
+          duration: reduceMotion ? Duration.zero : DeckMotion.springStandard,
           curve: DeckMotion.smoothCurve,
           builder: (context, val, _) {
+            final textStyle = TextStyle(
+              fontSize: size * 0.21,
+              fontWeight: FontWeight.w800,
+              color: palette.textPrimary,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            );
             return SizedBox(
               width: size,
               height: size,
@@ -44,15 +57,14 @@ class TelemetryRing extends StatelessWidget {
                   strokeWidth: size * 0.095,
                 ),
                 child: Center(
-                  child: Text(
-                    valueText,
-                    style: TextStyle(
-                      fontSize: size * 0.21,
-                      fontWeight: FontWeight.w800,
-                      color: palette.textPrimary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
+                  child: numericValue != null
+                      ? OdometerNumber(
+                          value: numericValue!,
+                          suffix: valueSuffix,
+                          style: textStyle,
+                          reduceMotion: reduceMotion,
+                        )
+                      : Text(valueText, style: textStyle),
                 ),
               ),
             );

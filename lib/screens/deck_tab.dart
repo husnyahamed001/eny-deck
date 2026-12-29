@@ -4,6 +4,7 @@ import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
 import '../widgets/desk_companion.dart';
 import '../widgets/macos_chrome.dart';
+import '../widgets/motion_kit.dart';
 import '../widgets/telemetry_ring.dart';
 
 class DeckTabView extends StatefulWidget {
@@ -27,6 +28,7 @@ class DeckTabView extends StatefulWidget {
 class _DeckTabViewState extends State<DeckTabView> {
   double? _dragBrightness;
   double? _dragVolume;
+  bool _trackLoved = false;
 
   @override
   void initState() {
@@ -62,35 +64,48 @@ class _DeckTabViewState extends State<DeckTabView> {
             ],
           ),
           const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              TelemetryRing(
-                progress: snap.cpuPct / 100.0,
-                valueText: '${snap.cpuPct.round()}%',
-                label: 'CPU',
-                color: p.accent,
-                palette: p,
-                size: widget.isCompact ? 68 : 78,
-              ),
-              TelemetryRing(
-                progress: snap.ramPct / 100.0,
-                valueText: '${snap.ramPct.round()}%',
-                label: 'RAM',
-                color: const Color(0xFF818CF8),
-                palette: p,
-                size: widget.isCompact ? 68 : 78,
-              ),
-              TelemetryRing(
-                progress: snap.batteryPct / 100.0,
-                valueText: '${snap.batteryPct}%',
-                label: 'Battery',
-                subLabel: snap.batteryCharging ? 'Charging' : null,
-                color: p.good,
-                palette: p,
-                size: widget.isCompact ? 68 : 78,
-              ),
-            ],
+          SkeletonHandoff(
+            loading: c.connState == DeckConnState.connecting,
+            height: widget.isCompact ? 92 : 104,
+            baseColor: p.subtleBg,
+            highlightColor: p.accentSoft,
+            reduceMotion: c.reduceMotion,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                TelemetryRing(
+                  progress: snap.cpuPct / 100.0,
+                  valueText: '${snap.cpuPct.round()}%',
+                  numericValue: snap.cpuPct,
+                  reduceMotion: c.reduceMotion,
+                  label: 'CPU',
+                  color: p.accent,
+                  palette: p,
+                  size: widget.isCompact ? 68 : 78,
+                ),
+                TelemetryRing(
+                  progress: snap.ramPct / 100.0,
+                  valueText: '${snap.ramPct.round()}%',
+                  numericValue: snap.ramPct,
+                  reduceMotion: c.reduceMotion,
+                  label: 'RAM',
+                  color: const Color(0xFF818CF8),
+                  palette: p,
+                  size: widget.isCompact ? 68 : 78,
+                ),
+                TelemetryRing(
+                  progress: snap.batteryPct / 100.0,
+                  valueText: '${snap.batteryPct}%',
+                  numericValue: snap.batteryPct,
+                  reduceMotion: c.reduceMotion,
+                  label: 'Battery',
+                  subLabel: snap.batteryCharging ? 'Charging' : null,
+                  color: p.good,
+                  palette: p,
+                  size: widget.isCompact ? 68 : 78,
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -183,6 +198,14 @@ class _DeckTabViewState extends State<DeckTabView> {
               Icon(Icons.music_note_rounded, size: 15, color: p.accent),
               const SizedBox(width: 6),
               Text('LAPTOP MEDIA CONTROL', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: p.textMuted)),
+              const Spacer(),
+              LiveEqBars(
+                active: snap.mediaPlaying,
+                color: p.accent,
+                barCount: 4,
+                height: 14,
+                reduceMotion: c.reduceMotion,
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -203,10 +226,10 @@ class _DeckTabViewState extends State<DeckTabView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      snap.mediaTitle.isNotEmpty ? snap.mediaTitle : 'Nothing Playing on Laptop',
+                    DecodeText(
+                      text: snap.mediaTitle.isNotEmpty ? snap.mediaTitle : 'Nothing Playing on Laptop',
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      reduceMotion: c.reduceMotion,
                       style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary),
                     ),
                     const SizedBox(height: 2),
@@ -218,6 +241,18 @@ class _DeckTabViewState extends State<DeckTabView> {
                     ),
                   ],
                 ),
+              ),
+              LiquidBurstButton(
+                active: _trackLoved,
+                activeIcon: Icons.favorite_rounded,
+                inactiveIcon: Icons.favorite_border_rounded,
+                activeColor: const Color(0xFFF43F5E),
+                inactiveColor: p.textMuted,
+                reduceMotion: c.reduceMotion,
+                onTap: () {
+                  c.triggerHaptic();
+                  setState(() => _trackLoved = !_trackLoved);
+                },
               ),
             ],
           ),
@@ -313,7 +348,7 @@ class _DeckTabViewState extends State<DeckTabView> {
       final out = <Widget>[];
       for (var i = 0; i < items.length; i++) {
         if (i > 0) out.add(const SizedBox(height: 12));
-        out.add(items[i]);
+        out.add(CascadeReveal(index: i, reduceMotion: c.reduceMotion, child: items[i]));
       }
       return out;
     }
@@ -358,37 +393,37 @@ class _DeckTabViewState extends State<DeckTabView> {
             const SizedBox(width: 7),
             Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
             const Spacer(),
-            Text('${value.round()}%', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.accent)),
+            OdometerNumber(
+              value: value,
+              suffix: '%',
+              reduceMotion: widget.conn.reduceMotion,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.accent),
+            ),
           ],
         ),
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 5,
-            activeTrackColor: p.accent,
-            inactiveTrackColor: p.subtleBg,
-            thumbColor: Colors.white,
-          ),
-          child: Slider(
-            value: value,
-            min: 0,
-            max: 100,
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
-          ),
+        const SizedBox(height: 6),
+        LiquidSliderPill(
+          value: value,
+          accent: p.accent,
+          trackColor: p.subtleBg,
+          borderColor: p.border,
+          reduceMotion: widget.conn.reduceMotion,
+          onChanged: onChanged,
+          onChangeEnd: onChangeEnd,
         ),
       ],
     );
   }
 
   Widget _toggleTile(DeckPalette p, IconData icon, String label, bool active, VoidCallback onTap) {
-    return InkWell(
+    return MagneticPress(
+      reduceMotion: widget.conn.reduceMotion,
       onTap: () {
         widget.conn.triggerHaptic();
         onTap();
       },
-      borderRadius: BorderRadius.circular(12),
       child: AnimatedContainer(
-        duration: DeckMotion.springFast,
+        duration: widget.conn.reduceMotion ? Duration.zero : DeckMotion.springFast,
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
         decoration: BoxDecoration(
           color: active ? p.accentSoft : p.subtleBg,
