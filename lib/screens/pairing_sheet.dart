@@ -10,6 +10,7 @@ import '../models/deck_models.dart';
 import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
 import '../widgets/macos_chrome.dart';
+import '../widgets/motion_kit.dart';
 
 class PairingAndSettingsSheet extends StatefulWidget {
   final DeckConnectionService conn;
@@ -366,31 +367,78 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      SwitchListTile.adaptive(
+                      ListTile(
                         contentPadding: EdgeInsets.zero,
                         dense: true,
                         title: Text('Keep Screen Awake', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textPrimary)),
                         subtitle: Text('Prevent display sleep while docked on desk', style: TextStyle(fontSize: 11, color: p.textMuted)),
-                        value: c.keepScreenAwake,
-                        activeThumbColor: p.accent,
-                        onChanged: (v) => c.updateAppPrefs(keepAwake: v),
+                        trailing: SquashToggle(
+                          value: c.keepScreenAwake,
+                          activeColor: p.accent,
+                          inactiveColor: p.border,
+                          reduceMotion: c.reduceMotion,
+                          onChanged: (v) {
+                            c.triggerHaptic();
+                            c.updateAppPrefs(keepAwake: v);
+                          },
+                        ),
+                        onTap: () {
+                          c.triggerHaptic();
+                          c.updateAppPrefs(keepAwake: !c.keepScreenAwake);
+                        },
                       ),
-                      SwitchListTile.adaptive(
+                      ListTile(
                         contentPadding: EdgeInsets.zero,
                         dense: true,
                         title: Text('Haptic Feedback', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textPrimary)),
-                        value: c.hapticsEnabled,
-                        activeThumbColor: p.accent,
-                        onChanged: (v) => c.updateAppPrefs(haptics: v),
+                        trailing: SquashToggle(
+                          value: c.hapticsEnabled,
+                          activeColor: p.accent,
+                          inactiveColor: p.border,
+                          reduceMotion: c.reduceMotion,
+                          onChanged: (v) => c.updateAppPrefs(haptics: v),
+                        ),
+                        onTap: () => c.updateAppPrefs(haptics: !c.hapticsEnabled),
                       ),
-                      SwitchListTile.adaptive(
+                      ListTile(
                         contentPadding: EdgeInsets.zero,
                         dense: true,
                         title: Text('Auto-Reconnect', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textPrimary)),
                         subtitle: Text('Retry connection automatically if Wi-Fi drops', style: TextStyle(fontSize: 11, color: p.textMuted)),
-                        value: c.autoReconnect,
-                        activeThumbColor: p.accent,
-                        onChanged: (v) => c.updateAppPrefs(reconnect: v),
+                        trailing: SquashToggle(
+                          value: c.autoReconnect,
+                          activeColor: p.accent,
+                          inactiveColor: p.border,
+                          reduceMotion: c.reduceMotion,
+                          onChanged: (v) {
+                            c.triggerHaptic();
+                            c.updateAppPrefs(reconnect: v);
+                          },
+                        ),
+                        onTap: () {
+                          c.triggerHaptic();
+                          c.updateAppPrefs(reconnect: !c.autoReconnect);
+                        },
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text('Reduce Motion', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                        subtitle: Text('Disable spring physics and micro-animations', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                        trailing: SquashToggle(
+                          value: c.reduceMotion,
+                          activeColor: p.accent,
+                          inactiveColor: p.border,
+                          reduceMotion: c.reduceMotion,
+                          onChanged: (v) {
+                            c.triggerHaptic();
+                            c.updateAppPrefs(reduceMotion: v);
+                          },
+                        ),
+                        onTap: () {
+                          c.triggerHaptic();
+                          c.updateAppPrefs(reduceMotion: !c.reduceMotion);
+                        },
                       ),
                     ],
                   ),

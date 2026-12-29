@@ -39,6 +39,7 @@ class DeckConnectionService extends ChangeNotifier {
   bool keepScreenAwake = false;
   bool hapticsEnabled = true;
   bool autoReconnect = true;
+  bool reduceMotion = false;
   bool showTelemetryCard = true;
   bool showSlidersCard = true;
   bool showControlsCard = true;
@@ -122,6 +123,7 @@ class DeckConnectionService extends ChangeNotifier {
         keepScreenAwake = m['keep_screen_awake'] == true;
         hapticsEnabled = m['haptics_enabled'] != false;
         autoReconnect = m['auto_reconnect'] != false;
+        reduceMotion = m['reduce_motion'] == true;
         showTelemetryCard = m['show_telemetry'] != false;
         showSlidersCard = m['show_sliders'] != false;
         showControlsCard = m['show_controls'] != false;
@@ -168,6 +170,7 @@ class DeckConnectionService extends ChangeNotifier {
         'keep_screen_awake': keepScreenAwake,
         'haptics_enabled': hapticsEnabled,
         'auto_reconnect': autoReconnect,
+        'reduce_motion': reduceMotion,
         'show_telemetry': showTelemetryCard,
         'show_sliders': showSlidersCard,
         'show_controls': showControlsCard,
@@ -191,6 +194,7 @@ class DeckConnectionService extends ChangeNotifier {
     bool? keepAwake,
     bool? haptics,
     bool? reconnect,
+    bool? reduceMotion,
     bool? telemetry,
     bool? sliders,
     bool? controls,
@@ -201,6 +205,7 @@ class DeckConnectionService extends ChangeNotifier {
     if (keepAwake != null) keepScreenAwake = keepAwake;
     if (haptics != null) hapticsEnabled = haptics;
     if (reconnect != null) autoReconnect = reconnect;
+    if (reduceMotion != null) this.reduceMotion = reduceMotion;
     if (telemetry != null) showTelemetryCard = telemetry;
     if (sliders != null) showSlidersCard = sliders;
     if (controls != null) showControlsCard = controls;
@@ -881,6 +886,7 @@ class DeckConnectionService extends ChangeNotifier {
         if (m['keep_screen_awake'] is bool) keepScreenAwake = m['keep_screen_awake'] as bool;
         if (m['haptics_enabled'] is bool) hapticsEnabled = m['haptics_enabled'] as bool;
         if (m['auto_reconnect'] is bool) autoReconnect = m['auto_reconnect'] as bool;
+        if (m['reduce_motion'] is bool) reduceMotion = m['reduce_motion'] as bool;
         if (m['show_telemetry'] is bool) showTelemetryCard = m['show_telemetry'] as bool;
         if (m['show_sliders'] is bool) showSlidersCard = m['show_sliders'] as bool;
         if (m['show_controls'] is bool) showControlsCard = m['show_controls'] as bool;
