@@ -55,7 +55,7 @@ class _DeckShellState extends State<DeckShell> {
   void _showPingBanner() {
     if (!mounted) return;
     widget.conn.triggerHaptic(heavy: true);
-    _toastCtrl.push(
+    _toastCtrl.show(
       'Find My Device Ping received from laptop',
       icon: Icons.radar_rounded,
       duration: const Duration(seconds: 3),
@@ -80,7 +80,7 @@ class _DeckShellState extends State<DeckShell> {
     final nextTheme = all[idx];
     widget.conn.triggerHaptic();
     widget.conn.setTheme(nextTheme);
-    _toastCtrl.push('Theme: ${nextTheme.label}', icon: Icons.contrast_rounded);
+    _toastCtrl.show('Theme: ${nextTheme.label}', icon: Icons.contrast_rounded);
   }
 
   void _openPairingSheet(DeckPalette palette) {
