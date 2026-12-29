@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
 import '../widgets/macos_chrome.dart';
+import '../widgets/motion_kit.dart';
 
 class PocketTabView extends StatefulWidget {
   final DeckConnectionService conn;
@@ -27,6 +28,7 @@ class _PocketTabViewState extends State<PocketTabView> {
   final _noteCtrl = TextEditingController();
   final _alertCtrl = TextEditingController();
   String _lastSyncedNote = '';
+  ActionButtonPhase _noteSyncPhase = ActionButtonPhase.idle;
 
   @override
   void initState() {
@@ -159,50 +161,109 @@ class _PocketTabViewState extends State<PocketTabView> {
                 final id = (item['id'] ?? '').toString();
                 final text = (item['text'] ?? '').toString();
                 final pinned = item['pinned'] == true;
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: p.subtleBg,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: pinned ? p.accent.withValues(alpha: 0.5) : p.border),
+                return Dismissible(
+                  key: ValueKey('clip-$id-${text.hashCode}'),
+                  background: Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    alignment: Alignment.centerLeft,
+                    decoration: BoxDecoration(
+                      color: p.accentSoft,
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.copy_rounded, size: 16, color: p.accent),
+                        const SizedBox(width: 6),
+                        Text('Copy', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.accent)),
+                      ],
+                    ),
                   ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          text,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.textPrimary),
+                  secondaryBackground: Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    alignment: Alignment.centerRight,
+                    decoration: BoxDecoration(
+                      color: p.danger.withValues(alpha: 0.22),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('Delete', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.danger)),
+                        const SizedBox(width: 6),
+                        Icon(Icons.delete_outline_rounded, size: 16, color: p.danger),
+                      ],
+                    ),
+                  ),
+                  confirmDismiss: (dir) async {
+                    if (dir == DismissDirection.startToEnd) {
+                      await Clipboard.setData(ClipboardData(text: text));
+                      c.triggerHaptic();
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Copied to device clipboard'), duration: Duration(milliseconds: 1400)),
+                        );
+                      }
+                      return false;
+                    }
+                    c.triggerHaptic(heavy: true);
+                    c.deleteClipboardItem(id);
+                    return true;
+                  },
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: p.subtleBg,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: pinned ? p.accent.withValues(alpha: 0.5) : p.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            text,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.textPrimary),
+                          ),
                         ),
-                      ),
-                      IconButton(
-                        tooltip: 'Copy to Device',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () async {
-                          await Clipboard.setData(ClipboardData(text: text));
-                          c.triggerHaptic();
-                          if (!mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Copied to device clipboard'), duration: Duration(milliseconds: 1400)),
-                          );
-                        },
-                        icon: Icon(Icons.copy_rounded, size: 15, color: p.textMuted),
-                      ),
-                      IconButton(
-                        tooltip: pinned ? 'Unpin' : 'Pin',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => c.pinClipboardItem(id),
-                        icon: Icon(pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined, size: 15, color: pinned ? p.accent : p.textMuted),
-                      ),
-                      IconButton(
-                        tooltip: 'Delete',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => c.deleteClipboardItem(id),
-                        icon: Icon(Icons.close_rounded, size: 15, color: p.textMuted),
-                      ),
-                    ],
+                        IconButton(
+                          tooltip: 'Copy to Device',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () async {
+                            await Clipboard.setData(ClipboardData(text: text));
+                            c.triggerHaptic();
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Copied to device clipboard'), duration: Duration(milliseconds: 1400)),
+                            );
+                          },
+                          icon: Icon(Icons.copy_rounded, size: 15, color: p.textMuted),
+                        ),
+                        LiquidBurstButton(
+                          active: pinned,
+                          activeIcon: Icons.push_pin_rounded,
+                          inactiveIcon: Icons.push_pin_outlined,
+                          activeColor: p.accent,
+                          inactiveColor: p.textMuted,
+                          size: 15,
+                          reduceMotion: c.reduceMotion,
+                          onTap: () {
+                            c.triggerHaptic();
+                            c.pinClipboardItem(id);
+                          },
+                        ),
+                        IconButton(
+                          tooltip: 'Delete',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => c.deleteClipboardItem(id),
+                          icon: Icon(Icons.close_rounded, size: 15, color: p.textMuted),
+                        ),
+                      ],
+                    ),
                   ),
                 );
               }).toList(),
@@ -288,18 +349,24 @@ class _PocketTabViewState extends State<PocketTabView> {
           const SizedBox(height: 8),
           Align(
             alignment: Alignment.centerRight,
-            child: OutlinedButton.icon(
+            child: ProgressActionButton(
+              label: 'Sync Note',
+              icon: Icons.sync_rounded,
+              phase: _noteSyncPhase,
+              accent: p.accent,
+              foreground: Colors.black,
+              reduceMotion: c.reduceMotion,
               onPressed: () async {
                 c.triggerHaptic();
+                setState(() => _noteSyncPhase = ActionButtonPhase.loading);
                 _lastSyncedNote = _noteCtrl.text;
                 await c.savePocketNote(_noteCtrl.text);
                 if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Scratchpad note synced to laptop'), duration: Duration(seconds: 2)),
-                );
+                setState(() => _noteSyncPhase = ActionButtonPhase.success);
+                Future.delayed(const Duration(milliseconds: 1300), () {
+                  if (mounted) setState(() => _noteSyncPhase = ActionButtonPhase.idle);
+                });
               },
-              icon: Icon(Icons.sync_rounded, size: 15, color: p.accent),
-              label: Text('Sync Note', style: TextStyle(color: p.textPrimary)),
             ),
           ),
         ],
@@ -317,7 +384,16 @@ class _PocketTabViewState extends State<PocketTabView> {
               const SizedBox(width: 6),
               Text('LIVE AI AGENT & BUILD MONITOR', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: p.textMuted)),
               const Spacer(),
-              Text('${activities.length} Active', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.accent)),
+              if (activities.isNotEmpty) ...[
+                PulseBeacon(color: p.good, size: 7, active: true, reduceMotion: c.reduceMotion),
+                const SizedBox(width: 6),
+              ],
+              OdometerNumber(
+                value: activities.length,
+                suffix: ' Active',
+                reduceMotion: c.reduceMotion,
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.accent),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -478,7 +554,13 @@ class _PocketTabViewState extends State<PocketTabView> {
       palette: p,
       child: Row(
         children: [
-          Icon(Icons.radar_rounded, size: 22, color: p.accent),
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              PulseBeacon(color: p.accent, size: 18, active: host != null, reduceMotion: c.reduceMotion),
+              Icon(Icons.radar_rounded, size: 20, color: p.textPrimary),
+            ],
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -522,48 +604,54 @@ class _PocketTabViewState extends State<PocketTabView> {
       ),
     );
 
-    return SingleChildScrollView(
-      padding: EdgeInsets.all(widget.isCompact ? 10 : 16),
-      child: widget.isWide
-          ? Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    children: [
-                      clipboardCard,
-                      const SizedBox(height: 12),
-                      shelfAndNoteCard,
-                    ],
+    return RefreshIndicator(
+      color: p.accent,
+      backgroundColor: p.surfaceSolid,
+      onRefresh: () => _refreshAll(forceNoteSync: true),
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+        padding: EdgeInsets.all(widget.isCompact ? 10 : 16),
+        child: widget.isWide
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      children: [
+                        CascadeReveal(index: 0, reduceMotion: c.reduceMotion, child: clipboardCard),
+                        const SizedBox(height: 12),
+                        CascadeReveal(index: 1, reduceMotion: c.reduceMotion, child: shelfAndNoteCard),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    children: [
-                      aiMonitorCard,
-                      const SizedBox(height: 12),
-                      notificationCard,
-                      const SizedBox(height: 12),
-                      findCard,
-                    ],
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        CascadeReveal(index: 0, reduceMotion: c.reduceMotion, child: aiMonitorCard),
+                        const SizedBox(height: 12),
+                        CascadeReveal(index: 1, reduceMotion: c.reduceMotion, child: notificationCard),
+                        const SizedBox(height: 12),
+                        CascadeReveal(index: 2, reduceMotion: c.reduceMotion, child: findCard),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            )
-          : Column(
-              children: [
-                clipboardCard,
-                const SizedBox(height: 12),
-                aiMonitorCard,
-                const SizedBox(height: 12),
-                notificationCard,
-                const SizedBox(height: 12),
-                shelfAndNoteCard,
-                const SizedBox(height: 12),
-                findCard,
-              ],
-            ),
+                ],
+              )
+            : Column(
+                children: [
+                  CascadeReveal(index: 0, reduceMotion: c.reduceMotion, child: clipboardCard),
+                  const SizedBox(height: 12),
+                  CascadeReveal(index: 1, reduceMotion: c.reduceMotion, child: aiMonitorCard),
+                  const SizedBox(height: 12),
+                  CascadeReveal(index: 2, reduceMotion: c.reduceMotion, child: notificationCard),
+                  const SizedBox(height: 12),
+                  CascadeReveal(index: 3, reduceMotion: c.reduceMotion, child: shelfAndNoteCard),
+                  const SizedBox(height: 12),
+                  CascadeReveal(index: 4, reduceMotion: c.reduceMotion, child: findCard),
+                ],
+              ),
+      ),
     );
   }
 }

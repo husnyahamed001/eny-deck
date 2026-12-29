@@ -25,6 +25,7 @@ class DeckShell extends StatefulWidget {
 class _DeckShellState extends State<DeckShell> {
   int _activeTab = 0;
   Offset? _themeWipeOrigin;
+  final MotionToastController _toastCtrl = MotionToastController();
 
   @override
   void initState() {
@@ -37,6 +38,7 @@ class _DeckShellState extends State<DeckShell> {
   @override
   void dispose() {
     widget.conn.removeListener(_syncWakelock);
+    _toastCtrl.dispose();
     super.dispose();
   }
 
@@ -53,11 +55,10 @@ class _DeckShellState extends State<DeckShell> {
   void _showPingBanner() {
     if (!mounted) return;
     widget.conn.triggerHaptic(heavy: true);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Find My Device Ping received from laptop'),
-        duration: Duration(seconds: 3),
-      ),
+    _toastCtrl.push(
+      'Find My Device Ping received from laptop',
+      icon: Icons.radar_rounded,
+      duration: const Duration(seconds: 3),
     );
   }
 
@@ -76,8 +77,10 @@ class _DeckShellState extends State<DeckShell> {
     setState(() => _themeWipeOrigin = origin);
     const all = DeckThemeId.values;
     final idx = (all.indexOf(widget.conn.themeId) + 1) % all.length;
+    final nextTheme = all[idx];
     widget.conn.triggerHaptic();
-    widget.conn.setTheme(all[idx]);
+    widget.conn.setTheme(nextTheme);
+    _toastCtrl.push('Theme: ${nextTheme.label}', icon: Icons.contrast_rounded);
   }
 
   void _openPairingSheet(DeckPalette palette) {
@@ -97,12 +100,15 @@ class _DeckShellState extends State<DeckShell> {
         final palette = DeckPalette.of(widget.conn.themeId);
 
         return Scaffold(
-          body: ThemeWipeOverlay(
-            themeKey: widget.conn.themeId,
-            origin: _themeWipeOrigin,
-            flashColor: palette.accent,
-            reduceMotion: widget.conn.reduceMotion,
-            child: AnimatedContainer(
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              ThemeWipeOverlay(
+                themeKey: widget.conn.themeId,
+                origin: _themeWipeOrigin,
+                flashColor: palette.accent,
+                reduceMotion: widget.conn.reduceMotion,
+                child: AnimatedContainer(
               duration: widget.conn.reduceMotion ? Duration.zero : DeckMotion.springStandard,
               curve: DeckMotion.smoothCurve,
               decoration: BoxDecoration(
@@ -173,7 +179,17 @@ class _DeckShellState extends State<DeckShell> {
               ),
             ),
           ),
-        );
+          MotionToastStack(
+            controller: _toastCtrl,
+            surfaceColor: palette.surfaceSolid,
+            borderColor: palette.border,
+            textColor: palette.textPrimary,
+            defaultAccent: palette.accent,
+            reduceMotion: widget.conn.reduceMotion,
+          ),
+        ],
+      ),
+    );
       },
     );
   }
