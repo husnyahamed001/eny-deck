@@ -126,12 +126,14 @@ class DiscoveredHost {
   final String host;
   final int port;
   final String macAddress;
+  final String token;
 
   const DiscoveredHost({
     required this.name,
     required this.host,
     this.port = 8765,
     this.macAddress = '',
+    this.token = '',
   });
 }
 

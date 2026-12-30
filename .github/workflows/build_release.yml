@@ -56,6 +56,8 @@ jobs:
             grep -E 'compileSdk|minSdk' android/app/build.gradle || true
           fi
       - run: flutter pub get
+      - name: Generate Android app launcher icons
+        run: dart run flutter_launcher_icons
       - name: Patch file_picker plugin compileSdk to 36 before Gradle evaluation
         run: |
           find "${PUB_CACHE:-$HOME/.pub-cache}" -path "*/file_picker-*/android/build.gradle*" -exec sed -i -E 's/compileSdk(Version)?[[:space:]]*=?[[:space:]]*[0-9]+/compileSdk 36/g' {} +
@@ -87,7 +89,12 @@ jobs:
             rm -rf test/widget_test.dart
             sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' ios/Runner.xcodeproj/project.pbxproj
           fi
+          if [ -f ios/Runner/Base.lproj/LaunchScreen.storyboard ]; then
+            python3 -c "import pathlib, re; p=pathlib.Path('ios/Runner/Base.lproj/LaunchScreen.storyboard'); s=p.read_text(); s=re.sub(r'red=\"1\" green=\"1\" blue=\"1\"', 'red=\"0.031\" green=\"0.051\" blue=\"0.094\"', s); p.write_text(s)"
+          fi
       - run: flutter pub get
+      - name: Generate iOS AppIcon set
+        run: dart run flutter_launcher_icons
       - name: Install CocoaPods dependencies
         run: |
           cd ios

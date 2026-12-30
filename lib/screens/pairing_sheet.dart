@@ -248,12 +248,26 @@ class _PairingAndSettingsSheetState extends State<PairingAndSettingsSheet> {
                       return ActionChip(
                         avatar: Icon(Icons.laptop_mac_rounded, size: 15, color: p.accent),
                         label: Text('${d.name} (${d.host})'),
-                        onPressed: () {
+                        onPressed: () async {
                           _nameCtrl.text = d.name;
                           _hostCtrl.text = d.host;
                           _portCtrl.text = '${d.port}';
                           _macCtrl.text = d.macAddress;
-                          _setStatus('Selected ${d.name} — enter token or scan QR to pair');
+                          if (d.token.isNotEmpty) {
+                            _tokenCtrl.text = d.token;
+                            final profile = DeckHostProfile(
+                              id: '${d.host}:${d.port}',
+                              name: d.name,
+                              host: d.host,
+                              port: d.port,
+                              token: d.token,
+                              macAddress: d.macAddress,
+                            );
+                            await widget.conn.saveAndConnectHost(profile);
+                            _setStatus('Connecting to ${d.name} (${d.host})...');
+                          } else {
+                            _setStatus('Selected ${d.name} — enter token or scan QR to pair');
+                          }
                         },
                       );
                     }).toList(),

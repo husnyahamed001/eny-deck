@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'screens/deck_shell.dart';
 import 'services/deck_connection.dart';
 import 'theme/deck_themes.dart';
+import 'widgets/deck_splash_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,7 +27,10 @@ class EnyDeckApp extends StatelessWidget {
           title: 'eNY Deck',
           debugShowCheckedModeBanner: false,
           theme: palette.toThemeData(),
-          home: DeckShell(conn: conn),
+          home: DeckSplashOverlay(
+            conn: conn,
+            child: DeckShell(conn: conn),
+          ),
         );
       },
     );

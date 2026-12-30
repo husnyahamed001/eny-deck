@@ -229,8 +229,49 @@ class DeckConnectionService extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool landscapeLocked = false;
+
   void setFullscreen(bool enabled) {
     fullscreenMode = enabled;
+    if (!enabled && landscapeLocked) {
+      landscapeLocked = false;
+      SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    }
+    notifyListeners();
+  }
+
+  Future<void> setImmersiveFullscreen(bool enabled, {bool? landscape}) async {
+    fullscreenMode = enabled;
+    if (landscape != null) {
+      landscapeLocked = enabled && landscape;
+    } else if (!enabled) {
+      landscapeLocked = false;
+    }
+    if (enabled) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      if (landscapeLocked) {
+        await SystemChrome.setPreferredOrientations([
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+      }
+    } else {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    }
+    notifyListeners();
+  }
+
+  Future<void> toggleLandscapeLock() async {
+    landscapeLocked = !landscapeLocked;
+    if (landscapeLocked) {
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    }
     notifyListeners();
   }
 
@@ -311,7 +352,14 @@ class DeckConnectionService extends ChangeNotifier {
       _sendBatteryTelemetry();
       _consumePendingWidgetAction();
     } catch (e) {
-      lastError = 'Could not connect to ${profile.host}:${profile.port} — check Wi-Fi, IP, or pair token';
+      final msg = e.toString();
+      if (msg.contains('403') || msg.contains('4401')) {
+        lastError = 'Rejected by ${profile.host}:${profile.port} — invalid or missing Pair Token';
+      } else if (msg.contains('TimeoutException')) {
+        lastError = 'Timed out connecting to ${profile.host}:${profile.port} — check Wi-Fi & Windows Firewall (port ${profile.port})';
+      } else {
+        lastError = 'Could not connect to ${profile.host}:${profile.port} ($msg)';
+      }
       _handleDrop();
     }
   }
@@ -587,13 +635,38 @@ class DeckConnectionService extends ChangeNotifier {
     }
   }
 
-  Future<Uint8List?> fetchScreenFrame({int hwnd = 0, int width = 1280, int quality = 65}) async {
+  HttpClient? _screenHttpClient;
+
+  /// Opens a persistent 30-60 FPS binary WebSocket screen stream (/ws/deck/screen).
+  WebSocketChannel? openScreenStream({
+    int hwnd = 0,
+    int width = 960,
+    int quality = 62,
+    int fps = 30,
+  }) {
+    final host = activeHost;
+    if (host == null) return null;
+    final h = usbDirect ? '127.0.0.1' : host.host;
+    final qp = Uri(queryParameters: {
+      'token': host.token,
+      'hwnd': '$hwnd',
+      'w': '$width',
+      'q': '$quality',
+      'fps': '$fps',
+    }).query;
+    final uri = Uri.parse('ws://$h:${host.port}/ws/deck/screen?$qp');
+    return WebSocketChannel.connect(uri);
+  }
+
+  Future<Uint8List?> fetchScreenFrame({int hwnd = 0, int width = 960, int quality = 62}) async {
     final host = activeHost;
     if (host == null || kIsWeb) return null;
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    _screenHttpClient ??= HttpClient()
+      ..connectionTimeout = const Duration(seconds: 2)
+      ..idleTimeout = const Duration(seconds: 15);
     try {
       final uri = Uri.parse('${host.baseUrl(usbDirect: usbDirect)}/api/deck/screen/frame?hwnd=$hwnd&w=$width&q=$quality');
-      final req = await client.getUrl(uri);
+      final req = await _screenHttpClient!.getUrl(uri);
       if (host.token.isNotEmpty) {
         req.headers.set('X-Deck-Token', host.token);
         req.headers.set('X-ENY-Pair-Token', host.token);
@@ -607,8 +680,8 @@ class DeckConnectionService extends ChangeNotifier {
         return builder.takeBytes();
       }
     } catch (_) {
-    } finally {
-      client.close(force: true);
+      _screenHttpClient?.close(force: true);
+      _screenHttpClient = null;
     }
     return null;
   }
@@ -632,6 +705,10 @@ class DeckConnectionService extends ChangeNotifier {
       'tilt': tiltDeg,
       'barrel': barrel,
     });
+  }
+
+  void sendOverlayEvent(Map<String, dynamic> payload) {
+    sendCommand({'type': 'overlay', ...payload});
   }
 
   void sendTrackpadEvent(Map<String, dynamic> payload) {
@@ -833,20 +910,40 @@ class DeckConnectionService extends ChangeNotifier {
           final name = (obj['name'] ?? dg.address.address).toString();
           final port = (obj['port'] is int) ? obj['port'] as int : 8765;
           final mac = (obj['mac'] ?? '').toString();
+          final tok = (obj['token'] ?? '').toString();
           final key = '${dg.address.address}:$port';
           found[key] = DiscoveredHost(
             name: name,
             host: dg.address.address,
             port: port,
             macAddress: mac,
+            token: tok,
           );
           discovered = found.values.toList();
           notifyListeners();
         } catch (_) {}
       });
       final payload = utf8.encode('ENY_DECK_DISCOVER');
-      sock.send(payload, InternetAddress('255.255.255.255'), 48765);
-      await Future.delayed(const Duration(milliseconds: 1600));
+      final targets = <String>{'255.255.255.255'};
+      try {
+        final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+        for (final iface in ifaces) {
+          for (final addr in iface.addresses) {
+            final parts = addr.address.split('.');
+            if (parts.length == 4 && parts[0] != '127') {
+              targets.add('${parts[0]}.${parts[1]}.${parts[2]}.255');
+            }
+          }
+        }
+      } catch (_) {}
+      for (var attempt = 0; attempt < 2; attempt++) {
+        for (final t in targets) {
+          try {
+            sock.send(payload, InternetAddress(t), 48765);
+          } catch (_) {}
+        }
+        await Future.delayed(Duration(milliseconds: attempt == 0 ? 400 : 1200));
+      }
     } catch (_) {
     } finally {
       sock?.close();
