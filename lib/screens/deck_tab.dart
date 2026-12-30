@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/deck_connection.dart';
 import '../theme/deck_themes.dart';
 import '../widgets/desk_companion.dart';
 import '../widgets/macos_chrome.dart';
 import '../widgets/motion_kit.dart';
+import '../widgets/presenter_sheet.dart';
 import '../widgets/telemetry_ring.dart';
+import '../widgets/window_manager_sheet.dart';
 
 class DeckTabView extends StatefulWidget {
   final DeckConnectionService conn;
@@ -176,6 +179,94 @@ class _DeckTabViewState extends State<DeckTabView> {
                 !snap.islandVisible,
                 () => c.toggleDesktop('island_notch'),
               ),
+              _toggleTile(p, Icons.apps_rounded, 'Windows', false, () {
+                showModalBottomSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => WindowManagerSheet(conn: c, palette: p),
+                );
+              }),
+              _toggleTile(p, Icons.slideshow_rounded, 'Presenter', false, () {
+                showModalBottomSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => PresenterSheet(conn: c, palette: p),
+                );
+              }),
+              _toggleTile(p, Icons.upload_rounded, 'Send Clip', false, () async {
+                final data = await Clipboard.getData(Clipboard.kTextPlain);
+                final txt = data?.text?.trim() ?? '';
+                if (txt.isEmpty) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Device clipboard is empty')));
+                  }
+                  return;
+                }
+                await c.pushClipboardToLaptop(txt);
+                if (!context.mounted) return;
+                final isUrl = txt.startsWith('http://') || txt.startsWith('https://');
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(isUrl ? 'URL sent to laptop clipboard' : 'Sent to laptop clipboard'),
+                    action: isUrl
+                        ? SnackBarAction(label: 'Open on PC', onPressed: () => c.openUrlOnLaptop(txt))
+                        : null,
+                  ),
+                );
+              }),
+              _toggleTile(p, Icons.download_rounded, 'Get Clip', false, () async {
+                final txt = await c.pullLatestClipboardFromLaptop();
+                if (!context.mounted) return;
+                if (txt == null || txt.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Laptop clipboard is empty')));
+                  return;
+                }
+                await Clipboard.setData(ClipboardData(text: txt));
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied laptop clipboard to device')));
+              }),
+              _toggleTile(p, Icons.open_in_browser_rounded, 'Open URL', false, () async {
+                final data = await Clipboard.getData(Clipboard.kTextPlain);
+                final clip = data?.text?.trim() ?? '';
+                if (clip.startsWith('http://') || clip.startsWith('https://')) {
+                  final ok = await c.openUrlOnLaptop(clip);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(ok ? 'Opened URL on laptop' : 'Could not open URL')),
+                    );
+                  }
+                  return;
+                }
+                if (!context.mounted) return;
+                final ctrl = TextEditingController(text: 'https://');
+                final url = await showDialog<String>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    backgroundColor: p.surfaceSolid,
+                    title: Text('Open Link on Laptop', style: TextStyle(color: p.textPrimary, fontSize: 16, fontWeight: FontWeight.w700)),
+                    content: TextField(
+                      controller: ctrl,
+                      autofocus: true,
+                      keyboardType: TextInputType.url,
+                      style: TextStyle(color: p.textPrimary),
+                      decoration: InputDecoration(
+                        hintText: 'https://example.com',
+                        hintStyle: TextStyle(color: p.textMuted),
+                      ),
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+                      FilledButton(onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()), child: const Text('Open')),
+                    ],
+                  ),
+                );
+                ctrl.dispose();
+                if (url != null && url.isNotEmpty) {
+                  await c.openUrlOnLaptop(url);
+                }
+              }),
               _toggleTile(p, Icons.notifications_active_outlined, 'Ping PC', false, c.pingLaptop),
             ],
           ),

@@ -153,6 +153,12 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
   Timer? _tpFlushTimer;
   final _kbCtrl = TextEditingController();
   bool _kbJustSent = false;
+  bool _modCtrl = false;
+  bool _modAlt = false;
+  bool _modShift = false;
+  bool _modWin = false;
+  bool _showFnRow = false;
+  bool _liveTypeMode = false;
 
   // Loader animation controller (#1 Comet Ring)
   late final AnimationController _cometCtrl;
@@ -2108,11 +2114,41 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
     );
   }
 
+  bool get _hasActiveMod => _modCtrl || _modAlt || _modShift || _modWin;
+
+  void _clearStickyMods() {
+    if (!_hasActiveMod) return;
+    setState(() {
+      _modCtrl = false;
+      _modAlt = false;
+      _modShift = false;
+      _modWin = false;
+    });
+  }
+
+  void _sendKeyWithStickyMods(String keyName, {bool ignoreMods = false}) {
+    widget.conn.triggerHaptic();
+    final parts = <String>[];
+    if (!ignoreMods) {
+      if (_modCtrl) parts.add('ctrl');
+      if (_modAlt) parts.add('alt');
+      if (_modShift) parts.add('shift');
+      if (_modWin) parts.add('win');
+    }
+    parts.add(keyName);
+    widget.conn.sendCommand({'type': 'hotkey', 'combo': parts.join('+')});
+    if (!ignoreMods && _hasActiveMod) _clearStickyMods();
+  }
+
   void _sendKeyboardText() {
     final val = _kbCtrl.text;
     if (val.isEmpty) return;
     widget.conn.triggerHaptic();
-    widget.conn.sendTypedText(val);
+    if (_hasActiveMod && val.trim().length == 1) {
+      _sendKeyWithStickyMods(val.trim().toLowerCase());
+    } else {
+      widget.conn.sendTypedText(val);
+    }
     _kbCtrl.clear();
     setState(() => _kbJustSent = true);
     Future.delayed(const Duration(milliseconds: 900), () {
@@ -2120,15 +2156,56 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
     });
   }
 
-  /// Soft keyboard bar with quick shortcut keys + #22 Paper Plane -> #36 Checkmark confirmation
+  Widget _kbChip(DeckPalette p, String label, {bool active = false, VoidCallback? onTap}) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? p.accent.withOpacity(0.22) : p.subtleBg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: active ? p.accent : p.border),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: active ? p.accent : p.textPrimary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Pro Soft Keyboard Bar: Sticky PC Modifiers + Arrows + Fn Keys + Live Voice/Text Typing
   Widget _buildKeyboardBar(DeckPalette p) {
-    const quickKeys = <(String, String)>[
-      ('Esc', 'esc'),
-      ('Tab', 'tab'),
-      ('Copy', 'ctrl+c'),
-      ('Paste', 'ctrl+v'),
-      ('Undo', 'ctrl+z'),
-      ('Win', 'win'),
+    const navKeys = <(String, String, bool)>[
+      ('Esc', 'esc', false),
+      ('Tab', 'tab', false),
+      ('←', 'left', false),
+      ('↑', 'up', false),
+      ('↓', 'down', false),
+      ('→', 'right', false),
+      ('Del', 'delete', false),
+      ('Alt+Tab', 'alt+tab', true),
+      ('Save', 'ctrl+s', true),
+      ('Copy', 'ctrl+c', true),
+      ('Paste', 'ctrl+v', true),
+      ('Undo', 'ctrl+z', true),
+      ('All', 'ctrl+a', true),
+    ];
+    const fnKeys = <(String, String)>[
+      ('F1', 'f1'), ('F2', 'f2'), ('F3', 'f3'), ('F4', 'f4'),
+      ('F5', 'f5'), ('F6', 'f6'), ('F7', 'f7'), ('F8', 'f8'),
+      ('F9', 'f9'), ('F10', 'f10'), ('F11', 'f11'), ('F12', 'f12'),
+      ('Home', 'home'), ('End', 'end'), ('PgUp', 'pgup'), ('PgDn', 'pgdn'), ('PrtSc', 'prtsc'),
     ];
     return GlassCard(
       palette: p,
@@ -2139,31 +2216,41 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
-              children: quickKeys.map((k) {
-                return Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: InkWell(
-                    onTap: () {
-                      widget.conn.triggerHaptic();
-                      widget.conn.sendCommand({'type': 'hotkey', 'combo': k.$2});
-                    },
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      height: 32,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: p.subtleBg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: p.border),
-                      ),
-                      child: Text(k.$1, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                    ),
-                  ),
-                );
-              }).toList(),
+              children: [
+                _kbChip(p, 'Ctrl', active: _modCtrl, onTap: () { widget.conn.triggerHaptic(); setState(() => _modCtrl = !_modCtrl); }),
+                _kbChip(p, 'Alt', active: _modAlt, onTap: () { widget.conn.triggerHaptic(); setState(() => _modAlt = !_modAlt); }),
+                _kbChip(p, 'Shift', active: _modShift, onTap: () { widget.conn.triggerHaptic(); setState(() => _modShift = !_modShift); }),
+                _kbChip(p, 'Win', active: _modWin, onTap: () { widget.conn.triggerHaptic(); setState(() => _modWin = !_modWin); }),
+                _kbChip(p, 'Fn', active: _showFnRow, onTap: () { widget.conn.triggerHaptic(); setState(() => _showFnRow = !_showFnRow); }),
+                _kbChip(
+                  p,
+                  _liveTypeMode ? 'Live ON' : 'Live',
+                  active: _liveTypeMode,
+                  onTap: () { widget.conn.triggerHaptic(); setState(() => _liveTypeMode = !_liveTypeMode); },
+                ),
+              ],
             ),
           ),
+          const SizedBox(height: 6),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: navKeys
+                  .map((k) => _kbChip(p, k.$1, onTap: () => _sendKeyWithStickyMods(k.$2, ignoreMods: k.$3)))
+                  .toList(),
+            ),
+          ),
+          if (_showFnRow) ...[
+            const SizedBox(height: 6),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: fnKeys
+                    .map((k) => _kbChip(p, k.$1, onTap: () => _sendKeyWithStickyMods(k.$2)))
+                    .toList(),
+              ),
+            ),
+          ],
           const SizedBox(height: 6),
           Row(
             children: [
@@ -2174,21 +2261,33 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
                   style: TextStyle(color: p.textPrimary, fontSize: 16),
                   decoration: InputDecoration(
                     isDense: true,
-                    hintText: 'Type text to send to laptop...',
+                    hintText: _hasActiveMod
+                        ? 'Type a key to combine with modifier...'
+                        : (_liveTypeMode ? 'Live typing / voice dictation active...' : 'Type or dictate text to laptop...'),
                     hintStyle: TextStyle(color: p.textMuted, fontSize: 13),
                     border: InputBorder.none,
                   ),
+                  onChanged: (val) {
+                    if (val.isEmpty) return;
+                    if (_hasActiveMod && val.trim().length == 1) {
+                      _sendKeyWithStickyMods(val.trim().toLowerCase());
+                      _kbCtrl.clear();
+                    } else if (_liveTypeMode) {
+                      widget.conn.sendTypedText(val);
+                      _kbCtrl.clear();
+                    }
+                  },
                   onSubmitted: (_) => _sendKeyboardText(),
                 ),
               ),
               IconButton(
                 tooltip: 'Backspace',
-                onPressed: () => widget.conn.sendCommand({'type': 'hotkey', 'combo': 'backspace'}),
+                onPressed: () => _sendKeyWithStickyMods('backspace'),
                 icon: Icon(Icons.backspace_outlined, size: 18, color: p.textMuted),
               ),
               IconButton(
                 tooltip: 'Enter',
-                onPressed: () => widget.conn.sendCommand({'type': 'hotkey', 'combo': 'enter'}),
+                onPressed: () => _sendKeyWithStickyMods('enter'),
                 icon: Icon(Icons.keyboard_return_rounded, size: 18, color: p.textMuted),
               ),
               SizedBox(

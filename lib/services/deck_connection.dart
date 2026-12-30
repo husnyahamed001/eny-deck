@@ -73,6 +73,8 @@ class DeckConnectionService extends ChangeNotifier {
   Timer? _reconnectTimer;
   Timer? _telemetryTimer;
   int _lastPingSentMs = 0;
+  int _lastPongReceivedMs = 0;
+  int _reconnectAttempts = 0;
   bool _manualDisconnect = false;
 
   VoidCallback? onDevicePinged;
@@ -347,6 +349,8 @@ class DeckConnectionService extends ChangeNotifier {
       );
       connState = DeckConnState.connected;
       lastError = null;
+      _reconnectAttempts = 0;
+      _lastPongReceivedMs = DateTime.now().millisecondsSinceEpoch;
       notifyListeners();
       _startTimers();
       _sendBatteryTelemetry();
@@ -392,8 +396,11 @@ class DeckConnectionService extends ChangeNotifier {
       notifyListeners();
     }
     if (!_manualDisconnect && autoReconnect && activeHost != null) {
+      const delays = [1, 2, 3, 5];
+      final secs = delays[_reconnectAttempts.clamp(0, delays.length - 1)];
+      _reconnectAttempts++;
       _reconnectTimer?.cancel();
-      _reconnectTimer = Timer(const Duration(seconds: 3), () {
+      _reconnectTimer = Timer(Duration(seconds: secs), () {
         if (!_manualDisconnect && autoReconnect && activeHost != null && connState == DeckConnState.disconnected) {
           connect(activeHost!);
         }
@@ -401,11 +408,40 @@ class DeckConnectionService extends ChangeNotifier {
     }
   }
 
+  void onAppPaused() {
+    if (connState == DeckConnState.connected) {
+      sendCommand({'type': 'release_inputs'});
+    }
+  }
+
+  void onAppResumed() {
+    if (_manualDisconnect || !autoReconnect || activeHost == null) return;
+    _reconnectAttempts = 0;
+    if (connState == DeckConnState.disconnected) {
+      connect(activeHost!);
+    } else if (connState == DeckConnState.connected) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (_lastPongReceivedMs > 0 && now - _lastPongReceivedMs > 4500) {
+        lastError = 'Refreshing connection...';
+        _handleDrop();
+      } else {
+        _lastPingSentMs = now;
+        sendCommand({'type': 'ping', 't': now});
+      }
+    }
+  }
+
   void _startTimers() {
     _heartbeatTimer?.cancel();
-    _heartbeatTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (connState != DeckConnState.connected) return;
-      _lastPingSentMs = DateTime.now().millisecondsSinceEpoch;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (_lastPongReceivedMs > 0 && now - _lastPongReceivedMs > 6500) {
+        lastError = 'Connection timed out — reconnecting...';
+        _handleDrop();
+        return;
+      }
+      _lastPingSentMs = now;
       sendCommand({'type': 'ping', 't': _lastPingSentMs});
     });
 
@@ -438,6 +474,7 @@ class DeckConnectionService extends ChangeNotifier {
       final evt = (msg['event'] ?? '').toString();
       if (evt == 'pong') {
         final now = DateTime.now().millisecondsSinceEpoch;
+        _lastPongReceivedMs = now;
         if (_lastPingSentMs > 0) {
           latencyMs = (now - _lastPingSentMs).clamp(0, 9999);
           notifyListeners();
@@ -674,8 +711,9 @@ class DeckConnectionService extends ChangeNotifier {
     await _httpJson('/api/deck/macros', method: 'POST', body: {'macros': macros.toJson()});
   }
 
-  Future<void> refreshOpenWindows() async {
-    final res = await _httpJson('/api/deck/windows');
+  Future<void> refreshOpenWindows({bool includeMinimized = true}) async {
+    final q = includeMinimized ? '?include_minimized=1' : '';
+    final res = await _httpJson('/api/deck/windows$q');
     if (res != null && res['windows'] is List) {
       openWindows = (res['windows'] as List)
           .whereType<Map>()
@@ -683,6 +721,17 @@ class DeckConnectionService extends ChangeNotifier {
           .toList();
       notifyListeners();
     }
+  }
+
+  Future<void> sendWindowAction(int hwnd, String action) async {
+    if (connState == DeckConnState.connected) {
+      sendCommand({'type': 'window_action', 'hwnd': hwnd, 'action': action});
+    } else {
+      await _httpJson('/api/deck/window/action', method: 'POST', body: {'hwnd': hwnd, 'action': action});
+    }
+    Future.delayed(const Duration(milliseconds: 240), () {
+      refreshOpenWindows(includeMinimized: true);
+    });
   }
 
   HttpClient? _screenHttpClient;
@@ -811,6 +860,27 @@ class DeckConnectionService extends ChangeNotifier {
   Future<void> pushClipboardToLaptop(String text) async {
     await _httpJson('/api/pocket/clipboard/copy', method: 'POST', body: {'text': text});
     await refreshPocketState(pollClipboard: false);
+  }
+
+  Future<String?> pullLatestClipboardFromLaptop() async {
+    await refreshPocketState(pollClipboard: true);
+    if (clipboardHistory.isEmpty) return null;
+    final first = clipboardHistory.first;
+    final txt = (first['text'] ?? '').toString();
+    return txt.isEmpty ? null : txt;
+  }
+
+  Future<bool> openUrlOnLaptop(String url) async {
+    final trimmed = url.trim();
+    if (!(trimmed.startsWith('http://') || trimmed.startsWith('https://'))) {
+      return false;
+    }
+    if (connState == DeckConnState.connected) {
+      sendCommand({'type': 'open_url', 'url': trimmed});
+      return true;
+    }
+    final res = await _httpJson('/api/deck/open-url', method: 'POST', body: {'url': trimmed});
+    return res != null && res['ok'] == true;
   }
 
   Future<void> pinClipboardItem(String id) async {

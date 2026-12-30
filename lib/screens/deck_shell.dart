@@ -25,7 +25,7 @@ class DeckShell extends StatefulWidget {
   State<DeckShell> createState() => _DeckShellState();
 }
 
-class _DeckShellState extends State<DeckShell> {
+class _DeckShellState extends State<DeckShell> with WidgetsBindingObserver {
   int _activeTab = 0;
   Offset? _themeWipeOrigin;
   bool _islandExpanded = false;
@@ -38,13 +38,24 @@ class _DeckShellState extends State<DeckShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.conn.onDevicePinged = _showPingBanner;
     widget.conn.addListener(_syncWakelock);
     _syncWakelock();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.conn.onAppResumed();
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      widget.conn.onAppPaused();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.conn.removeListener(_syncWakelock);
     _toastCtrl.dispose();
     super.dispose();
