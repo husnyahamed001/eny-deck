@@ -18,6 +18,17 @@ import '../widgets/presenter_view.dart';
 // 4 focused modes (Hick's Law): Live Mirror (smart Touch/Stylus), Laser & Draw, Trackpad, Presenter
 enum ScreenMode { liveMirror, annotate, trackpad, presenter }
 
+// Smart tablet input routing: Auto-sense (with proximity palm rejection), S Pen only, or Touch only
+enum CanvasInputMode {
+  auto('Auto', Icons.auto_awesome_rounded),
+  spenOnly('S Pen', Icons.edit_rounded),
+  touchOnly('Touch', Icons.touch_app_rounded);
+
+  final String label;
+  final IconData icon;
+  const CanvasInputMode(this.label, this.icon);
+}
+
 enum ScreenQualityPreset {
   performance('60 FPS', 720, 52, 60),
   balanced('30 FPS', 960, 64, 30),
@@ -75,12 +86,27 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
   Timer? _fpsTimer;
   Timer? _animTickTimer;
 
-  // Smart Touch / Stylus input (Palm Rejection OFF by default on phones; auto-engages on stylus!)
+  // Smart Touch / S Pen input (Auto-sense with time-windowed proximity palm rejection)
+  CanvasInputMode _inputMode = CanvasInputMode.auto;
   bool _stylusDetected = false;
-  bool _palmRejection = false;
+  int _lastStylusEventMs = 0;
+  String _activeInputKind = '';
   double _penPressure = 0.0;
   double _penTiltDeg = 0.0;
   bool _penActive = false;
+
+  // Mirror single-pointer lock, 2-finger scroll, long-press right-click & palm buffer
+  int? _mirrorActivePointerId;
+  final Map<int, Offset> _mirrorTouchPointers = {};
+  Offset? _mirrorLastScrollPos;
+  bool _mirrorTwoFingerScroll = false;
+  bool _mirrorLeftButtonHeld = false;
+  Offset _mirrorLastNorm = const Offset(0.5, 0.5);
+  Timer? _mirrorLongPressTimer;
+  Offset? _mirrorDownPos;
+  bool _mirrorLongPressed = false;
+  Timer? _palmBufferTimer;
+  Offset? _pendingTouchNorm;
 
   // Full-Screen Floating Pill & Pinch-to-Zoom
   bool _fsChromeVisible = true;
@@ -104,12 +130,27 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
   int _lastOverlayMoveMs = 0;
   bool _showToolPopover = false;
 
-  // Trackpad & Soft Keyboard
+  // Trackpad Pro (Raw Listener Multi-Touch State Machine + Sub-Pixel Smoothing) & Soft Keyboard
   bool _dragLock = false;
+  bool _leftBtnHeld = false;
+  bool _gestureDragging = false;
+  bool get _isAnyTrackpadDrag => _dragLock || _leftBtnHeld || _gestureDragging;
   bool _showKeyboardBar = false;
   double _trackpadSensitivity = 1.75;
-  int _trackpadMaxPointers = 0;
-  bool _trackpadMoved = false;
+  final Map<int, Offset> _tpPointers = {};
+  final Map<int, Offset> _tpStartPos = {};
+  int _tpGestureStartMs = 0;
+  int _tpMaxPointers = 0;
+  bool _tpMoved = false;
+  int _tpLastTapUpMs = 0;
+  Offset? _tpLastTapPos;
+  bool _tpDoubleTapCandidate = false;
+  Timer? _tpDoubleTapHoldTimer;
+  double _tpRemDx = 0.0;
+  double _tpRemDy = 0.0;
+  double _tpQueuedDx = 0.0;
+  double _tpQueuedDy = 0.0;
+  Timer? _tpFlushTimer;
   final _kbCtrl = TextEditingController();
   bool _kbJustSent = false;
 
@@ -126,10 +167,8 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
 
   @override
   void dispose() {
-    if (_dragLock) {
-      widget.conn.sendTrackpadEvent({'action': 'up'});
-      _dragLock = false;
-    }
+    _releaseMirrorPointer();
+    _releaseTrackpadState();
     if (_laserNorm != null) {
       widget.conn.sendOverlayEvent({'action': 'laser_off'});
     }
@@ -142,6 +181,39 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
     _zoomCtrl.dispose();
     _kbCtrl.dispose();
     super.dispose();
+  }
+
+  void _releaseMirrorPointer() {
+    _mirrorLongPressTimer?.cancel();
+    _mirrorLongPressTimer = null;
+    _palmBufferTimer?.cancel();
+    _palmBufferTimer = null;
+    _pendingTouchNorm = null;
+    if (_mirrorLeftButtonHeld) {
+      widget.conn.sendSpenEvent(
+        action: 'up',
+        x: _mirrorLastNorm.dx,
+        y: _mirrorLastNorm.dy,
+        hwnd: _selectedHwnd,
+        pressure: 0.0,
+      );
+      _mirrorLeftButtonHeld = false;
+    }
+    _mirrorActivePointerId = null;
+    _mirrorTouchPointers.clear();
+    _mirrorLastScrollPos = null;
+    _mirrorTwoFingerScroll = false;
+    _mirrorLongPressed = false;
+    _mirrorDownPos = null;
+  }
+
+  void _cycleInputMode() {
+    widget.conn.triggerHaptic();
+    _releaseMirrorPointer();
+    const modes = CanvasInputMode.values;
+    setState(() {
+      _inputMode = modes[(modes.indexOf(_inputMode) + 1) % modes.length];
+    });
   }
 
   bool get _needsStream => _streaming && _mode != ScreenMode.trackpad && _mode != ScreenMode.presenter;
@@ -310,16 +382,47 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
 
   void _handleCanvasPointer(String action, PointerEvent evt, Size boxSize, Rect fittedRect) {
     if (_zoomMode) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
     final isStylus = evt.kind == PointerDeviceKind.stylus || evt.kind == PointerDeviceKind.invertedStylus;
-    if (isStylus && !_stylusDetected) {
-      // Auto-enable palm rejection only when a real stylus (S Pen / Apple Pencil) touches the screen
-      setState(() {
-        _stylusDetected = true;
-        _palmRejection = true;
-      });
-    }
-    if (_palmRejection && !isStylus && evt.kind == PointerDeviceKind.touch) {
-      return;
+    final isTouch = evt.kind == PointerDeviceKind.touch;
+
+    // Input mode gating: Auto (700ms proximity palm rejection + radius filter), S Pen Only, or Touch Only
+    if (isStylus) {
+      if (_inputMode == CanvasInputMode.touchOnly) return;
+      _lastStylusEventMs = now;
+      // Cancel any buffered palm-before-pen touch-down immediately
+      if (_palmBufferTimer != null) {
+        _palmBufferTimer?.cancel();
+        _palmBufferTimer = null;
+        _pendingTouchNorm = null;
+        _mirrorActivePointerId = null;
+      }
+      if (!_stylusDetected || _activeInputKind != 'S Pen') {
+        setState(() {
+          _stylusDetected = true;
+          _activeInputKind = 'S Pen';
+        });
+      }
+    } else if (isTouch) {
+      if (_inputMode == CanvasInputMode.spenOnly) {
+        // Clean up if mode switched while touching
+        if (action == 'up' || action == 'cancel') _mirrorTouchPointers.remove(evt.pointer);
+        return;
+      }
+      if (_inputMode == CanvasInputMode.auto) {
+        // Time-windowed proximity palm rejection: ignore finger only while S Pen is active/hovering or within 700ms
+        if (now - _lastStylusEventMs < 700) {
+          if (action == 'up' || action == 'cancel') _mirrorTouchPointers.remove(evt.pointer);
+          return;
+        }
+        // Reject large palm contact patches on touch-down
+        if (action == 'down' && evt.radiusMajor > 22.0) {
+          return;
+        }
+      }
+      if (action == 'down' && _activeInputKind != 'Finger') {
+        setState(() => _activeInputKind = 'Finger');
+      }
     }
     if (fittedRect.width <= 1 || fittedRect.height <= 1) return;
 
@@ -330,8 +433,9 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
         ? ((evt.pressure - evt.pressureMin) / (evt.pressureMax - evt.pressureMin)).clamp(0.0, 1.0)
         : 0.65;
     final tiltDeg = (evt.tilt * 180.0 / math.pi).clamp(0.0, 90.0);
-    final barrel = (evt.buttons & kSecondaryStylusButton) != 0 || (evt.buttons & kSecondaryMouseButton) != 0;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final barrel = (evt.buttons & kSecondaryStylusButton) != 0 ||
+        (evt.buttons & kPrimaryStylusButton) != 0 ||
+        (evt.buttons & kSecondaryMouseButton) != 0;
 
     if (_mode == ScreenMode.annotate) {
       if (_tool == AnnotationTool.laser || _tool == AnnotationTool.spotlight) {
@@ -463,14 +567,27 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
       return;
     }
 
-    // Live Mirror mode -> Direct Touch / Stylus control mapped pixel-accurately to laptop
+    // Live Mirror mode -> Stylus direct control vs Smart Finger control (1-finger tap/drag, long-press right-click, 2-finger scroll)
+    _mirrorLastNorm = norm;
+
+    if (isTouch) {
+      _handleMirrorTouchPointer(action, evt, norm);
+      return;
+    }
+
+    // Stylus / Mouse direct control
+    if (action == 'down') {
+      _mirrorLeftButtonHeld = true;
+    } else if (action == 'up' || action == 'cancel') {
+      _mirrorLeftButtonHeld = false;
+    }
     setState(() {
       _penPressure = pressure;
       _penTiltDeg = tiltDeg;
-      _penActive = action != 'up';
+      _penActive = action != 'up' && action != 'cancel';
     });
     widget.conn.sendSpenEvent(
-      action: action,
+      action: action == 'cancel' ? 'up' : action,
       x: nx,
       y: ny,
       hwnd: _selectedHwnd,
@@ -478,6 +595,153 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
       tiltDeg: tiltDeg,
       barrel: barrel,
     );
+  }
+
+  void _handleMirrorTouchPointer(String action, PointerEvent evt, Offset norm) {
+    if (action == 'hover') return;
+
+    if (action == 'down') {
+      _mirrorTouchPointers[evt.pointer] = evt.localPosition;
+    } else if (action == 'move') {
+      _mirrorTouchPointers[evt.pointer] = evt.localPosition;
+    } else if (action == 'up' || action == 'cancel') {
+      _mirrorTouchPointers.remove(evt.pointer);
+    }
+
+    // 2-Finger Scroll on Mirror canvas
+    if (_mirrorTouchPointers.length >= 2) {
+      _mirrorLongPressTimer?.cancel();
+      _mirrorLongPressTimer = null;
+      if (_palmBufferTimer != null) {
+        _palmBufferTimer?.cancel();
+        _palmBufferTimer = null;
+        _pendingTouchNorm = null;
+      }
+      if (_mirrorLeftButtonHeld) {
+        widget.conn.sendSpenEvent(
+          action: 'up',
+          x: _mirrorLastNorm.dx,
+          y: _mirrorLastNorm.dy,
+          hwnd: _selectedHwnd,
+          pressure: 0.0,
+        );
+        _mirrorLeftButtonHeld = false;
+      }
+      final pts = _mirrorTouchPointers.values.toList();
+      final mid = Offset((pts[0].dx + pts[1].dx) * 0.5, (pts[0].dy + pts[1].dy) * 0.5);
+      if (!_mirrorTwoFingerScroll) {
+        _mirrorTwoFingerScroll = true;
+        _mirrorLastScrollPos = mid;
+      } else if (action == 'move' && _mirrorLastScrollPos != null) {
+        final dy = ((mid.dy - _mirrorLastScrollPos!.dy) * 6.0).round();
+        final dx = ((mid.dx - _mirrorLastScrollPos!.dx) * 5.0).round();
+        if (dy.abs() > 1 || dx.abs() > 1) {
+          _mirrorLastScrollPos = mid;
+          widget.conn.sendTrackpadEvent({'action': 'scroll', 'dy': dy, 'dx': dx});
+        }
+      }
+      return;
+    }
+
+    if (_mirrorTwoFingerScroll) {
+      if (_mirrorTouchPointers.isEmpty) {
+        _mirrorTwoFingerScroll = false;
+        _mirrorLastScrollPos = null;
+        _mirrorActivePointerId = null;
+      }
+      return;
+    }
+
+    // Single-Finger direct tap, drag & 450ms long-press right-click
+    if (action == 'down') {
+      if (_mirrorActivePointerId != null && _mirrorActivePointerId != evt.pointer) return;
+      _mirrorActivePointerId = evt.pointer;
+      _mirrorDownPos = evt.localPosition;
+      _mirrorLongPressed = false;
+
+      _mirrorLongPressTimer?.cancel();
+      _mirrorLongPressTimer = Timer(const Duration(milliseconds: 450), () {
+        if (!mounted || _mirrorActivePointerId != evt.pointer || _mirrorTwoFingerScroll) return;
+        _mirrorLongPressed = true;
+        if (_palmBufferTimer != null) {
+          _palmBufferTimer?.cancel();
+          _palmBufferTimer = null;
+          _pendingTouchNorm = null;
+        }
+        if (_mirrorLeftButtonHeld) {
+          widget.conn.sendSpenEvent(action: 'up', x: norm.dx, y: norm.dy, hwnd: _selectedHwnd, pressure: 0.0);
+          _mirrorLeftButtonHeld = false;
+        }
+        widget.conn.triggerHaptic(heavy: true);
+        widget.conn.sendSpenEvent(action: 'down', x: norm.dx, y: norm.dy, hwnd: _selectedHwnd, barrel: true);
+        widget.conn.sendSpenEvent(action: 'up', x: norm.dx, y: norm.dy, hwnd: _selectedHwnd, barrel: true);
+      });
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final recentlyUsedPen = _inputMode == CanvasInputMode.auto && (now - _lastStylusEventMs) < 3000;
+      if (recentlyUsedPen) {
+        // 45ms palm-before-pen buffer: cancels if S Pen enters proximity right after palm touches
+        _pendingTouchNorm = norm;
+        _palmBufferTimer?.cancel();
+        _palmBufferTimer = Timer(const Duration(milliseconds: 45), () {
+          _palmBufferTimer = null;
+          final pNorm = _pendingTouchNorm;
+          _pendingTouchNorm = null;
+          if (!mounted || pNorm == null || _mirrorActivePointerId != evt.pointer || _mirrorTwoFingerScroll || _mirrorLongPressed) return;
+          _mirrorLeftButtonHeld = true;
+          widget.conn.sendSpenEvent(action: 'down', x: pNorm.dx, y: pNorm.dy, hwnd: _selectedHwnd, pressure: 0.65);
+        });
+      } else {
+        _mirrorLeftButtonHeld = true;
+        widget.conn.sendSpenEvent(action: 'down', x: norm.dx, y: norm.dy, hwnd: _selectedHwnd, pressure: 0.65);
+      }
+      return;
+    }
+
+    if (evt.pointer != _mirrorActivePointerId) return;
+
+    if (action == 'move') {
+      if (_mirrorLongPressed) return;
+      if (_mirrorDownPos != null && (evt.localPosition - _mirrorDownPos!).distance > 12.0) {
+        _mirrorLongPressTimer?.cancel();
+        _mirrorLongPressTimer = null;
+      }
+      // Flush buffered touch-down immediately if finger moves intentionally
+      if (_palmBufferTimer != null && _pendingTouchNorm != null) {
+        _palmBufferTimer?.cancel();
+        _palmBufferTimer = null;
+        final pNorm = _pendingTouchNorm!;
+        _pendingTouchNorm = null;
+        _mirrorLeftButtonHeld = true;
+        widget.conn.sendSpenEvent(action: 'down', x: pNorm.dx, y: pNorm.dy, hwnd: _selectedHwnd, pressure: 0.65);
+      }
+      if (_mirrorLeftButtonHeld) {
+        widget.conn.sendSpenEvent(action: 'move', x: norm.dx, y: norm.dy, hwnd: _selectedHwnd, pressure: 0.65);
+      }
+      return;
+    }
+
+    if (action == 'up' || action == 'cancel') {
+      _mirrorLongPressTimer?.cancel();
+      _mirrorLongPressTimer = null;
+      if (_palmBufferTimer != null) {
+        _palmBufferTimer?.cancel();
+        _palmBufferTimer = null;
+        final pNorm = _pendingTouchNorm;
+        _pendingTouchNorm = null;
+        // Fast tap completed within 45ms -> emit clean click
+        if (action == 'up' && pNorm != null && !_mirrorLongPressed) {
+          widget.conn.sendSpenEvent(action: 'down', x: pNorm.dx, y: pNorm.dy, hwnd: _selectedHwnd, pressure: 0.65);
+          widget.conn.sendSpenEvent(action: 'up', x: norm.dx, y: norm.dy, hwnd: _selectedHwnd, pressure: 0.0);
+        }
+      } else if (_mirrorLeftButtonHeld) {
+        widget.conn.sendSpenEvent(action: 'up', x: norm.dx, y: norm.dy, hwnd: _selectedHwnd, pressure: 0.0);
+        _mirrorLeftButtonHeld = false;
+      }
+      _mirrorActivePointerId = null;
+      _mirrorLongPressed = false;
+      _mirrorDownPos = null;
+    }
   }
 
   void _undoStroke() {
@@ -596,9 +860,9 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
 
   void _setMode(ScreenMode m) {
     widget.conn.triggerHaptic();
-    if (_dragLock && m != ScreenMode.trackpad) {
-      widget.conn.sendTrackpadEvent({'action': 'up'});
-      _dragLock = false;
+    _releaseMirrorPointer();
+    if (m != ScreenMode.trackpad) {
+      _releaseTrackpadState();
     }
     if (_laserNorm != null && m != ScreenMode.annotate) {
       _laserNorm = null;
@@ -656,8 +920,13 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
                             _setMode(_mode == ScreenMode.annotate ? ScreenMode.liveMirror : ScreenMode.annotate);
                             _kickFsHideTimer();
                           }),
+                          _fsPillAction(p, _inputMode.icon, _inputMode.label, _inputMode != CanvasInputMode.auto, () {
+                            _cycleInputMode();
+                            _kickFsHideTimer();
+                          }),
                           _fsPillAction(p, Icons.zoom_in_rounded, _zoomMode ? 'Pan/Zoom' : 'Zoom', _zoomMode, () {
                             widget.conn.triggerHaptic();
+                            _releaseMirrorPointer();
                             setState(() {
                               _zoomMode = !_zoomMode;
                               if (!_zoomMode) _zoomCtrl.value = Matrix4.identity();
@@ -779,6 +1048,40 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
                       ),
                     ),
                     const Spacer(),
+                    if (_mode == ScreenMode.liveMirror || _mode == ScreenMode.annotate) ...[
+                      InkWell(
+                        onTap: _cycleInputMode,
+                        borderRadius: BorderRadius.circular(99),
+                        child: Container(
+                          height: 34,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: _inputMode == CanvasInputMode.auto ? p.subtleBg : p.accentSoft,
+                            borderRadius: BorderRadius.circular(99),
+                            border: Border.all(color: _inputMode == CanvasInputMode.auto ? p.border : p.accent.withValues(alpha: 0.65)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(_inputMode.icon, size: 13, color: _inputMode == CanvasInputMode.auto ? p.textPrimary : p.accent),
+                              const SizedBox(width: 4),
+                              Text(
+                                _inputMode == CanvasInputMode.auto && _activeInputKind.isNotEmpty
+                                    ? 'Auto ($_activeInputKind)'
+                                    : _inputMode.label,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: _inputMode == CanvasInputMode.auto ? p.textPrimary : p.accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     InkWell(
                       onTap: () {
                         widget.conn.triggerHaptic();
@@ -1027,7 +1330,7 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
                 onPointerDown: (e) => _handleCanvasPointer('down', e, size, fitted),
                 onPointerMove: (e) => _handleCanvasPointer('move', e, size, fitted),
                 onPointerUp: (e) => _handleCanvasPointer('up', e, size, fitted),
-                onPointerCancel: (e) => _handleCanvasPointer('up', e, size, fitted),
+                onPointerCancel: (e) => _handleCanvasPointer('cancel', e, size, fitted),
                 child: CustomPaint(
                   painter: AnnotationOverlayPainter(
                     fittedRect: fitted,
@@ -1103,21 +1406,35 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
                         ],
                       ),
                       const SizedBox(height: 10),
+                      Text('Tablet Input Mode', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textMuted)),
+                      const SizedBox(height: 6),
                       Row(
-                        children: [
-                          Text('Palm Rejection', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                          const Spacer(),
-                          SquashToggle(
-                            value: _palmRejection,
-                            activeColor: p.accent,
-                            inactiveColor: p.border,
-                            reduceMotion: widget.conn.reduceMotion,
-                            onChanged: (v) {
-                              widget.conn.triggerHaptic();
-                              setState(() => _palmRejection = v);
-                            },
-                          ),
-                        ],
+                        children: CanvasInputMode.values.map((m) {
+                          final sel = _inputMode == m;
+                          return Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 2),
+                              child: InkWell(
+                                onTap: () {
+                                  widget.conn.triggerHaptic();
+                                  _releaseMirrorPointer();
+                                  setState(() => _inputMode = m);
+                                },
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  height: 36,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: sel ? p.accentSoft : p.subtleBg,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: sel ? p.accent : p.border),
+                                  ),
+                                  child: Text(m.label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: sel ? p.accent : p.textPrimary)),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
                       ),
                       const SizedBox(height: 10),
                       Text('Ink & Laser Color', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textMuted)),
@@ -1381,96 +1698,300 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
     );
   }
 
-  /// Trackpad Pro: 1-finger move/tap, 2-finger tap = Right Click, 2-finger H+V scroll, sensitivity
+  void _flushTrackpadMoveNow() {
+    _tpFlushTimer?.cancel();
+    _tpFlushTimer = null;
+    final totalX = _tpQueuedDx + _tpRemDx;
+    final totalY = _tpQueuedDy + _tpRemDy;
+    final intDx = totalX.truncate();
+    final intDy = totalY.truncate();
+    _tpRemDx = totalX - intDx;
+    _tpRemDy = totalY - intDy;
+    _tpQueuedDx = 0.0;
+    _tpQueuedDy = 0.0;
+    if (intDx != 0 || intDy != 0) {
+      widget.conn.sendTrackpadEvent({'action': 'move', 'dx': intDx, 'dy': intDy});
+    }
+  }
+
+  void _queueTrackpadMove(double rawDx, double rawDy) {
+    _tpQueuedDx += rawDx * _trackpadSensitivity;
+    _tpQueuedDy += rawDy * _trackpadSensitivity;
+    _tpFlushTimer ??= Timer(const Duration(milliseconds: 16), _flushTrackpadMoveNow);
+  }
+
+  void _engageGestureDrag() {
+    if (_gestureDragging) return;
+    _flushTrackpadMoveNow();
+    if (!_dragLock && !_leftBtnHeld) {
+      widget.conn.sendTrackpadEvent({'action': 'down'});
+    }
+    widget.conn.triggerHaptic();
+    if (mounted) {
+      setState(() => _gestureDragging = true);
+    } else {
+      _gestureDragging = true;
+    }
+  }
+
+  void _releaseGestureDrag() {
+    if (!_gestureDragging) return;
+    _flushTrackpadMoveNow();
+    if (!_dragLock && !_leftBtnHeld) {
+      widget.conn.sendTrackpadEvent({'action': 'up'});
+    }
+    if (mounted) {
+      setState(() => _gestureDragging = false);
+    } else {
+      _gestureDragging = false;
+    }
+  }
+
+  void _releaseTrackpadState() {
+    _tpFlushTimer?.cancel();
+    _tpFlushTimer = null;
+    _tpDoubleTapHoldTimer?.cancel();
+    _tpDoubleTapHoldTimer = null;
+    if (_dragLock || _leftBtnHeld || _gestureDragging) {
+      widget.conn.sendTrackpadEvent({'action': 'up'});
+      _dragLock = false;
+      _leftBtnHeld = false;
+      _gestureDragging = false;
+    }
+    _tpPointers.clear();
+    _tpStartPos.clear();
+    _tpMaxPointers = 0;
+    _tpMoved = false;
+    _tpDoubleTapCandidate = false;
+    _tpRemDx = 0.0;
+    _tpRemDy = 0.0;
+    _tpQueuedDx = 0.0;
+    _tpQueuedDy = 0.0;
+  }
+
+  void _handleTrackpadDown(PointerDownEvent e) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_tpPointers.isEmpty) {
+      _tpGestureStartMs = now;
+      _tpMaxPointers = 1;
+      _tpMoved = false;
+      _tpRemDx = 0.0;
+      _tpRemDy = 0.0;
+
+      // Detect Double-Tap & Hold Drag (2nd tap within 280ms near 1st tap)
+      final isQuickSecondTap = !_dragLock &&
+          !_leftBtnHeld &&
+          (now - _tpLastTapUpMs) < 280 &&
+          _tpLastTapPos != null &&
+          (e.localPosition - _tpLastTapPos!).distance < 36.0;
+      _tpDoubleTapCandidate = isQuickSecondTap;
+      _tpDoubleTapHoldTimer?.cancel();
+      if (isQuickSecondTap) {
+        _tpDoubleTapHoldTimer = Timer(const Duration(milliseconds: 140), () {
+          if (mounted && _tpDoubleTapCandidate && _tpPointers.length == 1 && !_gestureDragging) {
+            _engageGestureDrag();
+          }
+        });
+      }
+    }
+    _tpPointers[e.pointer] = e.localPosition;
+    _tpStartPos[e.pointer] = e.localPosition;
+    if (_tpPointers.length > _tpMaxPointers) {
+      _tpMaxPointers = _tpPointers.length;
+    }
+    if (_tpPointers.length >= 2) {
+      _tpDoubleTapCandidate = false;
+      _tpDoubleTapHoldTimer?.cancel();
+      _tpDoubleTapHoldTimer = null;
+    }
+    // 3-Finger Drag (Mac-style): immediately hold Left Mouse Button to drag icons / select text
+    if (_tpPointers.length >= 3 && !_gestureDragging) {
+      _engageGestureDrag();
+    }
+  }
+
+  void _handleTrackpadMove(PointerMoveEvent e) {
+    final prev = _tpPointers[e.pointer];
+    if (prev == null) return;
+    final delta = e.localPosition - prev;
+    _tpPointers[e.pointer] = e.localPosition;
+
+    final start = _tpStartPos[e.pointer] ?? prev;
+    final distFromStart = (e.localPosition - start).distance;
+    if (distFromStart > 5.0) {
+      _tpMoved = true;
+    }
+
+    final count = _tpPointers.length;
+    if (count >= 3 || _gestureDragging) {
+      // 3-Finger Drag or Double-Tap & Hold Drag -> smooth cursor drag while Left Button is held
+      final div = count >= 3 ? count.toDouble() : 1.0;
+      _queueTrackpadMove(delta.dx / div, delta.dy / div);
+      return;
+    }
+
+    if (count == 2) {
+      // 2-Finger H+V Scroll
+      final dy = (delta.dy * 4.5).round();
+      final dx = (delta.dx * 4.0).round();
+      if (dy.abs() >= 1 || dx.abs() >= 1) {
+        _tpMoved = true;
+        widget.conn.sendTrackpadEvent({'action': 'scroll', 'dy': dy, 'dx': dx});
+      }
+      return;
+    }
+
+    // 1-Finger Move (or engage Double-Tap & Drag as soon as finger slides > 4dp)
+    if (_tpDoubleTapCandidate && distFromStart > 4.0) {
+      _tpDoubleTapHoldTimer?.cancel();
+      _tpDoubleTapHoldTimer = null;
+      _engageGestureDrag();
+    }
+    _queueTrackpadMove(delta.dx, delta.dy);
+  }
+
+  void _handleTrackpadUpOrCancel(PointerEvent e, {required bool isCancel}) {
+    _tpPointers.remove(e.pointer);
+    _tpStartPos.remove(e.pointer);
+
+    if (_tpPointers.isNotEmpty) return;
+
+    _tpDoubleTapHoldTimer?.cancel();
+    _tpDoubleTapHoldTimer = null;
+    _flushTrackpadMoveNow();
+
+    if (_gestureDragging) {
+      _releaseGestureDrag();
+      _tpDoubleTapCandidate = false;
+      _tpMaxPointers = 0;
+      _tpMoved = false;
+      return;
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final elapsed = now - _tpGestureStartMs;
+    if (!isCancel && !_tpMoved && elapsed < 300) {
+      if (_tpMaxPointers == 2) {
+        // 2-Finger Tap -> Right Click
+        widget.conn.triggerHaptic();
+        widget.conn.sendTrackpadEvent({'action': 'click', 'button': 'right'});
+      } else if (_tpMaxPointers == 1 && !_dragLock && !_leftBtnHeld) {
+        // 1-Finger Tap -> Left Click (skip while Drag Lock or Left Hold is active so drag isn't dropped!)
+        widget.conn.triggerHaptic();
+        widget.conn.sendTrackpadEvent({'action': 'click', 'button': 'left'});
+        _tpLastTapUpMs = now;
+        _tpLastTapPos = e.localPosition;
+      }
+    }
+    _tpDoubleTapCandidate = false;
+    _tpMaxPointers = 0;
+    _tpMoved = false;
+  }
+
+  /// Trackpad Pro: Raw Listener Multi-Touch (0ms move, Double-Tap & Drag, 3-Finger Drag, Hold-Left-Click, Sub-Pixel Smoothing)
   Widget _buildTrackpad(DeckPalette p) {
+    final dragging = _isAnyTrackpadDrag;
     return Column(
       children: [
         Expanded(
-          child: GestureDetector(
-            onTap: () {
-              widget.conn.triggerHaptic();
-              widget.conn.sendTrackpadEvent({'action': 'click', 'button': 'left'});
-            },
-            onScaleStart: (details) {
-              _trackpadMaxPointers = details.pointerCount;
-              _trackpadMoved = false;
-            },
-            onScaleUpdate: (details) {
-              if (details.pointerCount > _trackpadMaxPointers) {
-                _trackpadMaxPointers = details.pointerCount;
-              }
-              if (details.pointerCount >= 2) {
-                final dy = (details.focalPointDelta.dy * 6).round();
-                final dx = (details.focalPointDelta.dx * 5).round();
-                if (dy.abs() > 1 || dx.abs() > 1) {
-                  _trackpadMoved = true;
-                  widget.conn.sendTrackpadEvent({'action': 'scroll', 'dy': dy, 'dx': dx});
-                }
-              } else {
-                final dx = details.focalPointDelta.dx * _trackpadSensitivity;
-                final dy = details.focalPointDelta.dy * _trackpadSensitivity;
-                if (dx.abs() > 0.3 || dy.abs() > 0.3) {
-                  _trackpadMoved = true;
-                  widget.conn.sendTrackpadEvent({'action': 'move', 'dx': dx, 'dy': dy});
-                }
-              }
-            },
-            onScaleEnd: (_) {
-              if (_trackpadMaxPointers >= 2 && !_trackpadMoved) {
-                widget.conn.triggerHaptic();
-                widget.conn.sendTrackpadEvent({'action': 'click', 'button': 'right'});
-              }
-              _trackpadMaxPointers = 0;
-              _trackpadMoved = false;
-            },
-            child: GlassCard(
-              palette: p,
-              child: Stack(
-                children: [
-                  Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.touch_app_outlined, size: 36, color: p.accent),
-                        const SizedBox(height: 8),
-                        Text('Precision Multi-Touch Trackpad', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                        const SizedBox(height: 4),
-                        Text(
-                          '1-finger move & tap  |  2-finger tap right-click  |  2-finger scroll',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 11.5, color: p.textMuted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Positioned(
-                    right: 10,
-                    top: 10,
-                    child: InkWell(
-                      onTap: () {
-                        widget.conn.triggerHaptic();
-                        setState(() {
-                          _trackpadSensitivity = _trackpadSensitivity < 1.5
-                              ? 1.75
-                              : (_trackpadSensitivity < 2.2 ? 2.5 : 1.2);
-                        });
-                      },
-                      borderRadius: BorderRadius.circular(99),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: p.subtleBg,
-                          borderRadius: BorderRadius.circular(99),
-                          border: Border.all(color: p.border),
-                        ),
-                        child: Text(
-                          'Speed ${_trackpadSensitivity.toStringAsFixed(1)}x',
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.accent),
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: _handleTrackpadDown,
+            onPointerMove: _handleTrackpadMove,
+            onPointerUp: (e) => _handleTrackpadUpOrCancel(e, isCancel: false),
+            onPointerCancel: (e) => _handleTrackpadUpOrCancel(e, isCancel: true),
+            child: AnimatedContainer(
+              duration: widget.conn.reduceMotion ? Duration.zero : const Duration(milliseconds: 180),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: dragging ? p.accent : Colors.transparent,
+                  width: dragging ? 2.0 : 0.0,
+                ),
+              ),
+              child: GlassCard(
+                palette: p,
+                child: Stack(
+                  children: [
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              dragging ? Icons.open_with_rounded : Icons.touch_app_outlined,
+                              size: 36,
+                              color: p.accent,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              dragging ? 'Dragging / Selecting Text...' : 'Precision Multi-Touch Trackpad',
+                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: dragging ? p.accent : p.textPrimary),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Double-tap & drag or 3-finger drag to select/move  |  2-finger scroll & right-click',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 11.5, color: p.textMuted),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                  ),
-                ],
+                    if (dragging)
+                      Positioned(
+                        left: 10,
+                        top: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: p.accentSoft,
+                            borderRadius: BorderRadius.circular(99),
+                            border: Border.all(color: p.accent),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.drag_indicator_rounded, size: 13, color: p.accent),
+                              const SizedBox(width: 4),
+                              Text(
+                                _dragLock ? 'DRAG LOCK' : 'DRAGGING',
+                                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: p.accent),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    Positioned(
+                      right: 10,
+                      top: 10,
+                      child: InkWell(
+                        onTap: () {
+                          widget.conn.triggerHaptic();
+                          setState(() {
+                            _trackpadSensitivity = _trackpadSensitivity < 1.5
+                                ? 1.75
+                                : (_trackpadSensitivity < 2.2 ? 2.5 : 1.2);
+                          });
+                        },
+                        borderRadius: BorderRadius.circular(99),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: p.subtleBg,
+                            borderRadius: BorderRadius.circular(99),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Text(
+                            'Speed ${_trackpadSensitivity.toStringAsFixed(1)}x',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.accent),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1479,14 +2000,51 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
         Row(
           children: [
             Expanded(
-              child: SizedBox(
-                height: 46,
-                child: OutlinedButton(
-                  onPressed: () {
-                    widget.conn.triggerHaptic();
-                    widget.conn.sendTrackpadEvent({'action': 'click', 'button': 'left'});
-                  },
-                  child: const Text('Left Click'),
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (_) {
+                  _flushTrackpadMoveNow();
+                  widget.conn.triggerHaptic();
+                  setState(() => _leftBtnHeld = true);
+                  if (!_dragLock && !_gestureDragging) {
+                    widget.conn.sendTrackpadEvent({'action': 'down'});
+                  }
+                },
+                onPointerUp: (_) {
+                  _flushTrackpadMoveNow();
+                  if (_leftBtnHeld) {
+                    setState(() => _leftBtnHeld = false);
+                    if (!_dragLock && !_gestureDragging) {
+                      widget.conn.sendTrackpadEvent({'action': 'up'});
+                    }
+                  }
+                },
+                onPointerCancel: (_) {
+                  _flushTrackpadMoveNow();
+                  if (_leftBtnHeld) {
+                    setState(() => _leftBtnHeld = false);
+                    if (!_dragLock && !_gestureDragging) {
+                      widget.conn.sendTrackpadEvent({'action': 'up'});
+                    }
+                  }
+                },
+                child: AnimatedContainer(
+                  duration: widget.conn.reduceMotion ? Duration.zero : const Duration(milliseconds: 140),
+                  height: 46,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _leftBtnHeld ? p.accentSoft : Colors.transparent,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: _leftBtnHeld ? p.accent : p.border),
+                  ),
+                  child: Text(
+                    _leftBtnHeld ? 'Left Held' : 'Left Click',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: _leftBtnHeld ? p.accent : p.textPrimary,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1496,12 +2054,24 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
                 height: 46,
                 child: OutlinedButton(
                   onPressed: () {
+                    _flushTrackpadMoveNow();
                     widget.conn.triggerHaptic();
-                    setState(() => _dragLock = !_dragLock);
-                    widget.conn.sendTrackpadEvent({'action': _dragLock ? 'down' : 'up'});
+                    final next = !_dragLock;
+                    setState(() => _dragLock = next);
+                    if (next) {
+                      if (!_leftBtnHeld && !_gestureDragging) {
+                        widget.conn.sendTrackpadEvent({'action': 'down'});
+                      }
+                    } else {
+                      if (!_leftBtnHeld && !_gestureDragging) {
+                        widget.conn.sendTrackpadEvent({'action': 'up'});
+                      }
+                    }
                   },
                   style: OutlinedButton.styleFrom(
+                    backgroundColor: _dragLock ? p.accentSoft : null,
                     foregroundColor: _dragLock ? p.accent : p.textPrimary,
+                    side: BorderSide(color: _dragLock ? p.accent : p.border),
                   ),
                   child: Text(_dragLock ? 'Drag ON' : 'Drag Lock'),
                 ),
@@ -1513,6 +2083,7 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
                 height: 46,
                 child: OutlinedButton(
                   onPressed: () {
+                    _flushTrackpadMoveNow();
                     widget.conn.triggerHaptic();
                     widget.conn.sendTrackpadEvent({'action': 'click', 'button': 'right'});
                   },
