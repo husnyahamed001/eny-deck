@@ -123,7 +123,10 @@ class _DeckTabViewState extends State<DeckTabView> {
             icon: Icons.wb_sunny_outlined,
             label: 'Brightness',
             value: brVal,
-            onChanged: (v) => setState(() => _dragBrightness = v),
+            onChanged: (v) {
+              setState(() => _dragBrightness = v);
+              c.setBrightness(v.round(), live: true);
+            },
             onChangeEnd: (v) {
               c.triggerHaptic();
               c.setBrightness(v.round());
@@ -136,7 +139,10 @@ class _DeckTabViewState extends State<DeckTabView> {
             icon: snap.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
             label: 'Master Volume',
             value: volVal,
-            onChanged: (v) => setState(() => _dragVolume = v),
+            onChanged: (v) {
+              setState(() => _dragVolume = v);
+              c.setVolume(v.round(), live: true);
+            },
             onChangeEnd: (v) {
               c.triggerHaptic();
               c.setVolume(v.round());
@@ -163,6 +169,13 @@ class _DeckTabViewState extends State<DeckTabView> {
               _toggleTile(p, Icons.coffee_outlined, 'Awake', snap.awakeActive, () => c.toggleDesktop('awake')),
               _toggleTile(p, Icons.mic_off_outlined, 'Mic Mute', snap.micMuted, () => c.toggleDesktop('mic_mute')),
               _toggleTile(p, Icons.desktop_windows_outlined, 'Clean Desk', !snap.desktopIconsVisible, () => c.toggleDesktop('desktop_icons')),
+              _toggleTile(
+                p,
+                snap.islandVisible ? Icons.visibility_rounded : Icons.visibility_off_outlined,
+                snap.islandVisible ? 'Notch ON' : 'Notch OFF',
+                !snap.islandVisible,
+                () => c.toggleDesktop('island_notch'),
+              ),
               _toggleTile(p, Icons.notifications_active_outlined, 'Ping PC', false, c.pingLaptop),
             ],
           ),

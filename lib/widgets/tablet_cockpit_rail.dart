@@ -105,7 +105,10 @@ class _TabletCockpitRailState extends State<TabletCockpitRail> {
               icon: snap.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
               label: 'Volume',
               value: volVal,
-              onChanged: (v) => setState(() => _dragVol = v),
+              onChanged: (v) {
+                setState(() => _dragVol = v);
+                widget.conn.setVolume(v.round(), live: true);
+              },
               onChangeEnd: (v) {
                 widget.conn.setVolume(v.round());
                 setState(() => _dragVol = null);
@@ -117,7 +120,10 @@ class _TabletCockpitRailState extends State<TabletCockpitRail> {
               icon: Icons.brightness_6_rounded,
               label: 'Brightness',
               value: brightVal,
-              onChanged: (v) => setState(() => _dragBright = v),
+              onChanged: (v) {
+                setState(() => _dragBright = v);
+                widget.conn.setBrightness(v.round(), live: true);
+              },
               onChangeEnd: (v) {
                 widget.conn.setBrightness(v.round());
                 setState(() => _dragBright = null);

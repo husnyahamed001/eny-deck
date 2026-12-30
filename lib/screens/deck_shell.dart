@@ -384,7 +384,10 @@ class _DeckShellState extends State<DeckShell> {
                     min: 0,
                     max: 100,
                     activeColor: p.accent,
-                    onChanged: (v) => setState(() => _islandVol = v),
+                    onChanged: (v) {
+                      setState(() => _islandVol = v);
+                      widget.conn.setVolume(v.round(), live: true);
+                    },
                     onChangeEnd: (v) {
                       widget.conn.setVolume(v.round());
                       setState(() => _islandVol = null);
@@ -415,7 +418,10 @@ class _DeckShellState extends State<DeckShell> {
                     min: 0,
                     max: 100,
                     activeColor: p.accent,
-                    onChanged: (v) => setState(() => _islandBright = v),
+                    onChanged: (v) {
+                      setState(() => _islandBright = v);
+                      widget.conn.setBrightness(v.round(), live: true);
+                    },
                     onChangeEnd: (v) {
                       widget.conn.setBrightness(v.round());
                       setState(() => _islandBright = null);

@@ -444,7 +444,23 @@ class DeckConnectionService extends ChangeNotifier {
         }
       } else if (evt == 'snapshot') {
         final prevTitle = snapshot.mediaTitle;
-        snapshot = DeckSnapshot.fromJson(msg);
+        var next = DeckSnapshot.fromJson(msg);
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (_optBrightness != null) {
+          if (now >= _optBrightnessUntilMs || (next.brightness - _optBrightness!).abs() <= 2) {
+            _optBrightness = null;
+          } else {
+            next = next.copyWith(brightness: _optBrightness);
+          }
+        }
+        if (_optVolume != null) {
+          if (now >= _optVolumeUntilMs || (next.volume - _optVolume!).abs() <= 2) {
+            _optVolume = null;
+          } else {
+            next = next.copyWith(volume: _optVolume);
+          }
+        }
+        snapshot = next;
         activeAmbience = snapshot.ambiencePreset;
         notifyListeners();
         _syncAndroidWidget();
@@ -466,8 +482,42 @@ class DeckConnectionService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  void setBrightness(int value) => sendCommand({'type': 'brightness', 'value': value.clamp(0, 100)});
-  void setVolume(int value) => sendCommand({'type': 'volume', 'value': value.clamp(0, 100)});
+  int? _optBrightness;
+  int _optBrightnessUntilMs = 0;
+  int _lastBrightSendMs = 0;
+  int? _optVolume;
+  int _optVolumeUntilMs = 0;
+  int _lastVolSendMs = 0;
+
+  void setBrightness(int value, {bool live = false}) {
+    final v = value.clamp(0, 100);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _optBrightness = v;
+    _optBrightnessUntilMs = now + 1200;
+    if (snapshot.brightness != v) {
+      snapshot = snapshot.copyWith(brightness: v);
+      notifyListeners();
+    }
+    if (!live || now - _lastBrightSendMs >= 80) {
+      _lastBrightSendMs = now;
+      sendCommand({'type': 'brightness', 'value': v});
+    }
+  }
+
+  void setVolume(int value, {bool live = false}) {
+    final v = value.clamp(0, 100);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _optVolume = v;
+    _optVolumeUntilMs = now + 1200;
+    if (snapshot.volume != v) {
+      snapshot = snapshot.copyWith(volume: v);
+      notifyListeners();
+    }
+    if (!live || now - _lastVolSendMs >= 80) {
+      _lastVolSendMs = now;
+      sendCommand({'type': 'volume', 'value': v});
+    }
+  }
   void mediaAction(String action) => sendCommand({'type': 'media', 'action': action});
   void toggleDesktop(String name) => sendCommand({'type': 'toggle', 'name': name});
   void launchAction(String id) => sendCommand({'type': 'launch', 'id': id});

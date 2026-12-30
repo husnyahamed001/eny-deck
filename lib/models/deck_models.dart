@@ -153,6 +153,7 @@ class DeckSnapshot {
   final bool awakeActive;
   final bool desktopIconsVisible;
   final bool micMuted;
+  final bool islandVisible;
   final String? ambiencePreset;
   final List<Map<String, dynamic>> actions;
   final List<Map<String, dynamic>> liveActivities;
@@ -173,6 +174,7 @@ class DeckSnapshot {
     this.awakeActive = false,
     this.desktopIconsVisible = true,
     this.micMuted = false,
+    this.islandVisible = true,
     this.ambiencePreset,
     this.actions = const [],
     this.liveActivities = const [],
@@ -207,6 +209,7 @@ class DeckSnapshot {
       awakeActive: tog['awake'] == true,
       desktopIconsVisible: tog['desktop_icons'] != false,
       micMuted: tog['mic_muted'] == true,
+      islandVisible: tog['island_visible'] != false,
       ambiencePreset: (amb != null && amb.isNotEmpty && amb != 'off') ? amb : null,
       actions: (j['actions'] is List)
           ? (j['actions'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
@@ -216,4 +219,31 @@ class DeckSnapshot {
           : const [],
     );
   }
+
+  DeckSnapshot copyWith({
+    int? brightness,
+    int? volume,
+    bool? muted,
+  }) =>
+      DeckSnapshot(
+        cpuPct: cpuPct,
+        ramPct: ramPct,
+        batteryPct: batteryPct,
+        batteryCharging: batteryCharging,
+        brightness: brightness ?? this.brightness,
+        volume: volume ?? this.volume,
+        muted: muted ?? this.muted,
+        mediaTitle: mediaTitle,
+        mediaArtist: mediaArtist,
+        mediaPlaying: mediaPlaying,
+        activeWindowTitle: activeWindowTitle,
+        activeWindowProcess: activeWindowProcess,
+        awakeActive: awakeActive,
+        desktopIconsVisible: desktopIconsVisible,
+        micMuted: micMuted,
+        islandVisible: islandVisible,
+        ambiencePreset: ambiencePreset,
+        actions: actions,
+        liveActivities: liveActivities,
+      );
 }

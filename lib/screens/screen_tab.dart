@@ -1343,6 +1343,7 @@ class _ScreenTabViewState extends State<ScreenTabView> with TickerProviderStateM
                     pings: _pings,
                     nowMs: nowMs,
                   ),
+                  child: const SizedBox.expand(),
                 ),
               ),
             ),
